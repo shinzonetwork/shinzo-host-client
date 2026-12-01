@@ -4,7 +4,7 @@ networks:
 
 services:
   shinzo-host:
-    image: ghcr.io/shinzonetwork/shinzo-host-client:v0.6.5-ethereum-mainnet
+    image: ghcr.io/shinzonetwork/shinzo-host-client:multichain-latest
     platform: linux/amd64
     mem_reservation: 15g
     restart: unless-stopped

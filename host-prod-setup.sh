@@ -133,7 +133,7 @@ networks:
 
 services:
   shinzo-host:
-    image: ghcr.io/shinzonetwork/shinzo-host-client:ethereum-mainnet-latest
+    image: ghcr.io/shinzonetwork/shinzo-host-client:multichain-latest
     user: "1001:1001" # update to match your user and group id.
     mem_limit: 16g
     mem_reservation: 13g
