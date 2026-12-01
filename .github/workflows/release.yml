@@ -3,7 +3,7 @@ name: Release
 on:
   push:
     tags:
-      - 'v*-*-*'  # matches v0.6.4-ethereum-mainnet, v1.0.0-polygon-testnet, etc.
+      - 'multichain-v*'  # matches multichain-v0.7.0, multichain-v1.0.0-rc1, etc.
 
 jobs:
   build:
@@ -28,28 +28,21 @@ jobs:
           go-version-file: 'go.mod'
       - run: make build
 
-      - name: Extract chain and network from tag
+      - name: Extract version from tag
         id: meta
         run: |
           TAG="${{ github.ref_name }}"
-          SUFFIX="${TAG#v*.*.*-}"
-          NETWORK="${SUFFIX##*-}"
-          CHAIN="${SUFFIX%-*}"
-          echo "chain=$CHAIN" >> $GITHUB_OUTPUT
-          echo "network=$NETWORK" >> $GITHUB_OUTPUT
-          echo "version=${TAG%-"$SUFFIX"}" >> $GITHUB_OUTPUT
+          echo "version=${TAG#multichain-}" >> $GITHUB_OUTPUT
 
       - name: Build and push Docker image
         run: |
           docker build -t ghcr.io/${{ github.repository }}:${{ github.ref_name }} \
-                       -t ghcr.io/${{ github.repository }}:${{ steps.meta.outputs.chain }}-${{ steps.meta.outputs.network }}-latest \
-                       --build-arg CHAIN=${{ steps.meta.outputs.chain }} \
-                       --build-arg NETWORK=${{ steps.meta.outputs.network }} \
+                       -t ghcr.io/${{ github.repository }}:multichain-latest \
                        --build-arg VERSION=${{ steps.meta.outputs.version }} \
                        --build-arg TAGS=hostplayground .
           echo ${{ secrets.GITHUB_TOKEN }} | docker login ghcr.io -u ${{ github.actor }} --password-stdin
           docker push ghcr.io/${{ github.repository }}:${{ github.ref_name }}
-          docker push ghcr.io/${{ github.repository }}:${{ steps.meta.outputs.chain }}-${{ steps.meta.outputs.network }}-latest 
+          docker push ghcr.io/${{ github.repository }}:multichain-latest
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
