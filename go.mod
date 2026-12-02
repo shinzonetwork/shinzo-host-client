@@ -459,3 +459,5 @@ require (
 
 // Fork that sends each response to the request's author; drop once released upstream.
 replace github.com/sourcenetwork/go-libp2p-pubsub-rpc => github.com/shinzonetwork/go-libp2p-pubsub-rpc v0.0.18-0.20261101190910-58ca2540d06f
+
+replace github.com/dgraph-io/badger/v4 => github.com/shinzonetwork/badger/v4 v4.9.7-0.20261119170544-dafc7e78f1b5
