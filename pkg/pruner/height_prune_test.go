@@ -11,10 +11,13 @@ import (
 	"time"
 
 	"github.com/shinzonetwork/shinzo-host-client/pkg/chain"
+	"github.com/shinzonetwork/shinzo-host-client/pkg/logger"
+	"github.com/sourcenetwork/corelog"
 	"github.com/sourcenetwork/defradb/client"
 	"github.com/sourcenetwork/defradb/client/options"
 	"github.com/sourcenetwork/defradb/node"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
 )
 
 // The height fields come from the Ethereum chain table; heightTestSchema declares the same fields.
@@ -527,16 +530,34 @@ func copyBadgerDir(tb testing.TB, src, dst string) {
 	}
 }
 
+// quietBenchLogs silences DefraDB info logs and the pruner's zap logger for the duration
+// of the benchmark. Because `go test` merges test stderr into stdout, any log emitted
+// during `-count=N` splits the `Benchmark...` result line and breaks benchstat.
+func quietBenchLogs(tb testing.TB) {
+	tb.Helper()
+
+	prevCore := corelog.DefaultConfig()
+	coreCfg := prevCore
+	coreCfg.Level = corelog.LevelError
+	corelog.SetConfig(coreCfg)
+	tb.Cleanup(func() { corelog.SetConfig(prevCore) })
+
+	prevSugar := logger.Sugar
+	logger.Sugar = zap.NewNop().Sugar()
+	tb.Cleanup(func() { logger.Sugar = prevSugar })
+}
+
 // BenchmarkHeightPrune measures one full height-prune cycle (fillPages + PurgeByDocIDs with
 // history pruning) per op against an identical cold on-disk BadgerDB snapshot.
 //
 // Seeding happens once outside the timed loop (or is skipped altogether when PRUNE_SEED_DIR
 // points to an existing closed DefraDB store directory); each iteration copies the snapshot
-// into a fresh directory so every op starts from identical cold SSTables.
+// into a fresh directory so every op starts from identical cold SSTables. Loggers are
+// silenced so `-count=N` produces clean, unbroken output for benchstat.
 //
 // Recommended invocation for benchstat comparisons:
 //
-//	go test -bench=^BenchmarkHeightPrune$ -benchtime=1x -count=5 -benchmem ./pkg/pruner
+//	go test -run=^$ -bench=^BenchmarkHeightPrune$ -benchtime=1x -count=5 -benchmem ./pkg/pruner > results.txt
 //
 // Optional environment overrides:
 //   - PRUNE_SEED_DIR: path to a pre-seeded closed BadgerDB directory (skips seeding).
@@ -544,6 +565,8 @@ func copyBadgerDir(tb testing.TB, src, dst string) {
 //   - PRUNE_BENCH_LOGS (default 100): extra logs per block to seed.
 //   - PRUNE_BENCH_WINDOW (default 50): MaxBlocks retention window.
 func BenchmarkHeightPrune(b *testing.B) {
+	quietBenchLogs(b)
+
 	blocks := benchIntEnv(b, "PRUNE_BENCH_BLOCKS", 250)
 	logsPerBlock := benchIntEnv(b, "PRUNE_BENCH_LOGS", 100)
 	window := benchIntEnv(b, "PRUNE_BENCH_WINDOW", 50)
