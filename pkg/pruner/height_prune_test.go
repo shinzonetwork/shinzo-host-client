@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -96,14 +99,14 @@ func newHeightTestPruner(t *testing.T, cfg *Config) (*Pruner, *node.Node) {
 	return p, n
 }
 
-func addHeightDoc(t *testing.T, n *node.Node, collection string, fields map[string]any) {
-	t.Helper()
+func addHeightDoc(tb testing.TB, n *node.Node, collection string, fields map[string]any) {
+	tb.Helper()
 	ctx := context.Background()
 	col, err := n.DB.GetCollectionByName(ctx, collection)
-	require.NoError(t, err)
+	require.NoError(tb, err)
 	doc, err := client.NewDocFromMap(ctx, fields, col.Version())
-	require.NoError(t, err)
-	require.NoError(t, col.AddDocument(ctx, doc))
+	require.NoError(tb, err)
+	require.NoError(tb, col.AddDocument(ctx, doc))
 }
 
 // blockNumbers returns fieldName across a collection, so a test can assert which documents
@@ -153,20 +156,20 @@ func countHeightDocs(t *testing.T, n *node.Node, collection string) int {
 }
 
 // seedHeightBlocks writes one Block and one Log per block number in [from, to].
-func seedHeightBlocks(t *testing.T, n *node.Node, from, to int) {
-	t.Helper()
+func seedHeightBlocks(tb testing.TB, n *node.Node, from, to int) {
+	tb.Helper()
 	for i := from; i <= to; i++ {
-		addHeightDoc(t, n, blockCollection, map[string]any{blockHeightField: i, "hash": fmt.Sprintf("h%d", i)})
-		addHeightDoc(t, n, logCollection, map[string]any{dependentHeightField: i, "address": fmt.Sprintf("a%d", i)})
+		addHeightDoc(tb, n, blockCollection, map[string]any{blockHeightField: i, "hash": fmt.Sprintf("h%d", i)})
+		addHeightDoc(tb, n, logCollection, map[string]any{dependentHeightField: i, "address": fmt.Sprintf("a%d", i)})
 	}
 }
 
 // seedLogs writes perHeight Logs at every block number in [from, to].
-func seedLogs(t *testing.T, n *node.Node, from, to, perHeight int) {
-	t.Helper()
+func seedLogs(tb testing.TB, n *node.Node, from, to, perHeight int) {
+	tb.Helper()
 	for i := from; i <= to; i++ {
 		for j := range perHeight {
-			addHeightDoc(t, n, logCollection, map[string]any{dependentHeightField: i, "address": fmt.Sprintf("a%d-%d", i, j)})
+			addHeightDoc(tb, n, logCollection, map[string]any{dependentHeightField: i, "address": fmt.Sprintf("a%d-%d", i, j)})
 		}
 	}
 }
@@ -479,28 +482,118 @@ func TestRetainHistorySuppressesHeightPrune(t *testing.T) {
 	require.Len(t, blockNumbers(t, n, logCollection, dependentHeightField), 20)
 }
 
-func TestPerformance(t *testing.T) {
-	const (
-		blocks = 2000
-		logs   = 100
-		window = 200
+// openHeightPrunerOnDir starts a DefraDB node backed by dir and wires a Pruner to it.
+func openHeightPrunerOnDir(tb testing.TB, dir string, cfg *Config, initSchema bool) (*Pruner, *node.Node) {
+	tb.Helper()
+	ctx := context.Background()
+
+	nb := options.Node().SetDisableAPI(true).SetDisableP2P(true)
+	nb.Store().SetPath(dir)
+
+	n, err := node.New(ctx, nb)
+	require.NoError(tb, err)
+	require.NoError(tb, n.Start(ctx))
+
+	if initSchema {
+		_, err = n.DB.AddCollection(ctx, heightTestSchema)
+		require.NoError(tb, err)
+	}
+
+	cfgCopy := *cfg
+	cfgCopy.SetDefaults()
+	p := NewPruner(&cfgCopy, n, &Cutoff{}, heightTestCollections())
+	p.heightPrunable = p.resolveHeightPrunable(ctx)
+	return p, n
+}
+
+func benchIntEnv(tb testing.TB, name string, fallback int) int {
+	tb.Helper()
+	raw := os.Getenv(name)
+	if raw == "" {
+		return fallback
+	}
+	v, err := strconv.Atoi(raw)
+	require.NoError(tb, err, "invalid integer for %s=%q", name, raw)
+	require.Positive(tb, v, "%s must be positive", name)
+	return v
+}
+
+func copyBadgerDir(tb testing.TB, src, dst string) {
+	tb.Helper()
+	require.NoError(tb, os.CopyFS(dst, os.DirFS(src)))
+	// Remove any stale Badger LOCK file copied from an ungracefully stopped snapshot.
+	if err := os.Remove(filepath.Join(dst, "LOCK")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		require.NoError(tb, err)
+	}
+}
+
+// BenchmarkHeightPrune measures one full height-prune cycle (fillPages + PurgeByDocIDs with
+// history pruning) per op against an identical cold on-disk BadgerDB snapshot.
+//
+// Seeding happens once outside the timed loop (or is skipped altogether when PRUNE_SEED_DIR
+// points to an existing closed DefraDB store directory); each iteration copies the snapshot
+// into a fresh directory so every op starts from identical cold SSTables.
+//
+// Recommended invocation for benchstat comparisons:
+//
+//	go test -bench=^BenchmarkHeightPrune$ -benchtime=1x -count=5 -benchmem ./pkg/pruner
+//
+// Optional environment overrides:
+//   - PRUNE_SEED_DIR: path to a pre-seeded closed BadgerDB directory (skips seeding).
+//   - PRUNE_BENCH_BLOCKS (default 250): number of blocks to seed.
+//   - PRUNE_BENCH_LOGS (default 100): extra logs per block to seed.
+//   - PRUNE_BENCH_WINDOW (default 50): MaxBlocks retention window.
+func BenchmarkHeightPrune(b *testing.B) {
+	blocks := benchIntEnv(b, "PRUNE_BENCH_BLOCKS", 250)
+	logsPerBlock := benchIntEnv(b, "PRUNE_BENCH_LOGS", 100)
+	window := benchIntEnv(b, "PRUNE_BENCH_WINDOW", 50)
+	cfg := &Config{
+		Enabled:         true,
+		PruneHistory:    true,
+		MaxBlocks:       int64(window),
+		IntervalSeconds: 1,
+	}
+
+	seedDir := os.Getenv("PRUNE_SEED_DIR")
+	if seedDir == "" {
+		seedDir = filepath.Join(b.TempDir(), "seed")
+		_, n := openHeightPrunerOnDir(b, seedDir, cfg, true)
+		seedHeightBlocks(b, n, 1, blocks)
+		seedLogs(b, n, 1, blocks, logsPerBlock)
+		require.NoError(b, n.Close(context.Background()))
+	}
+
+	var (
+		totalDocs     int64
+		totalDuration time.Duration
 	)
-	p, n := newHeightTestPruner(t, &Config{Enabled: true, PruneHistory: true, MaxBlocks: window, IntervalSeconds: 1})
-	start := time.Now()
-	fmt.Println("seeding blocks...")
-	seedHeightBlocks(t, n, 1, blocks)
-	fmt.Println("seeding logs...")
-	seedLogs(t, n, 1, blocks, logs)
-	duration := time.Since(start)
+	for b.Loop() {
+		b.StopTimer()
+		iterDir := filepath.Join(b.TempDir(), "run")
+		copyBadgerDir(b, seedDir, iterDir)
+		p, n := openHeightPrunerOnDir(b, iterDir, cfg, false)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 
-	fmt.Println("insert duration:", duration)
+		b.StartTimer()
+		start := time.Now()
+		err := p.runPrune(ctx)
+		elapsed := time.Since(start)
+		b.StopTimer()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
+		cancel()
+		require.NoError(b, err)
+		pruned := p.totalDocsSubmitted
+		require.Positive(b, pruned, "prune cycle must delete documents")
+		require.NoError(b, n.Close(context.Background()))
+		require.NoError(b, os.RemoveAll(iterDir))
 
-	start = time.Now()
-	require.NoError(t, p.runPrune(ctx))
-	duration = time.Since(start)
+		totalDocs += pruned
+		totalDuration += elapsed
+		b.StartTimer()
+	}
 
-	fmt.Println("prune duration:", duration)
+	if totalDocs > 0 && totalDuration > 0 {
+		b.ReportMetric(float64(totalDuration.Nanoseconds())/float64(totalDocs), "ns/doc")
+		b.ReportMetric(float64(totalDocs)/totalDuration.Seconds(), "docs/s")
+	}
 }
