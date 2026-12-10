@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/shinzonetwork/shinzo-host-client/config"
 	"github.com/shinzonetwork/shinzo-host-client/pkg/logger"
 	"github.com/stretchr/testify/require"
 )
@@ -171,6 +172,9 @@ func TestHealthHandler_NilHost(t *testing.T) {
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
 	// With nil host, status should remain "healthy" (no IsHealthy call)
 	require.Equal(t, "healthy", resp.Status)
+	// Compared against the config var so the test holds with or without
+	// build-time ldflags injection.
+	require.Equal(t, config.Version, resp.Version)
 }
 
 // Each endpoint lists every chain.
@@ -225,6 +229,7 @@ func TestRegistrationHandler_GET_Ready(t *testing.T) {
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
 	require.Equal(t, "ready", resp.Status)
 	require.NotNil(t, resp.Registration)
+	require.Equal(t, config.Version, resp.Version)
 }
 
 // The host is ready while any of its chains is.
@@ -328,17 +333,27 @@ func TestRegistrationAppHandler_SuccessRedirect(t *testing.T) {
 	redirectURL, err := url.Parse(loc)
 	require.NoError(t, err)
 	require.Equal(t, "https", redirectURL.Scheme)
-	require.Equal(t, "registration.shinzo.network", redirectURL.Host)
-	require.Equal(t, "/host-registration", redirectURL.Path)
-	query := redirectURL.Query()
-	require.Equal(t, "host", query.Get("role"))
-	require.Equal(t, "0x5368696e7a6f204e6574776f726b20686f737420726567697374726174696f6e", query.Get("signedMessage"))
-	require.Equal(t, "0xabc", query.Get("defraPublicKey"))
-	require.Equal(t, "0xdef", query.Get("defraPublicKeySignedMessage"))
-	require.Equal(t, "/ip4/35.239.160.177/tcp/9171/p2p/12D3KooWTestPeer", query.Get("connectionString"))
-	require.Equal(t, "https://host.example.com/api/v0/graphql", query.Get("endpointAddress"))
-	require.Empty(t, query.Get("peerId"))
-	require.Empty(t, query.Get("peerSignedMessage"))
+	require.Equal(t, "app.shinzo.network", redirectURL.Host)
+	require.Equal(t, "/participate/host/register", redirectURL.Path)
+	require.Equal(t, url.Values{"node": {"https://host.example.com"}}, redirectURL.Query())
+}
+
+func TestRegistrationAppHandler_LocalRequestHasNoNode(t *testing.T) {
+	mock := &mockHealthChecker{
+		healthy:  true,
+		defraReg: DefraPKRegistration{PublicKey: "0xabc", SignedPKMsg: "0xdef"},
+		peerReg:  PeerIDRegistration{PeerID: "0xpeer1", SignedPeerMsg: "0xsig1"},
+	}
+	hs := newHS(mock, "")
+
+	req := httptest.NewRequest(http.MethodGet, "/registration-app", nil)
+	req.Host = "localhost:8080"
+	w := httptest.NewRecorder()
+
+	hs.registrationAppHandler(w, req)
+
+	require.Equal(t, http.StatusTemporaryRedirect, w.Code)
+	require.Equal(t, "https://app.shinzo.network/participate/host/register", w.Header().Get("Location"))
 }
 
 func TestRegistrationAppHandler_NilHost(t *testing.T) {
@@ -383,6 +398,7 @@ func TestMetricsHandler_GET_WithoutHost(t *testing.T) {
 
 	var resp MetricsResponse
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	require.Equal(t, config.Version, resp.Version)
 }
 
 func TestMetricsHandler_POST_MethodNotAllowed(t *testing.T) {
@@ -415,6 +431,9 @@ func TestRootHandler_RootPath(t *testing.T) {
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
 	require.Equal(t, "Shinzo Network Host", resp["service"])
 	require.Equal(t, "running", resp["status"])
+	// The root endpoint must report the injected host version, never a
+	// hardcoded constant.
+	require.Equal(t, config.Version, resp["version"])
 }
 
 func TestRootHandler_NonRootPath_404(t *testing.T) {
