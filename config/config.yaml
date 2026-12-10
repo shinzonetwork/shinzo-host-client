@@ -42,11 +42,11 @@ chains:
   - prefix: Ethereum__Mainnet
     generators:
       - url: https://generator01.infra.shinzo.network:8445
-        peer: /dns4/generator01.infra.shinzo.network/tcp/9174/p2p/12D3KooWHVQHUMxWmSwCHVPZ2pE1xzwjjNJbC7UmcwyqxJUmxRwV
+        peer: /dns4/generator01.infra.shinzo.network/tcp/9174/p2p/12D3KooWJETBXv7t15hXHM6Y5V58wPnm5y7iY41LU2PbCY9xDNBt
       - url: https://generator02.infra.shinzo.network:8445
-        peer: /dns4/generator02.infra.shinzo.network/tcp/9175/p2p/12D3KooWKZvZTTWxAGVwBfpVrk6guEt4ZwSXPQogZNUa5pUnV4nR
+        peer: /dns4/generator02.infra.shinzo.network/tcp/9175/p2p/12D3KooWGw272Ddu6NZXzSqAdwwwMWmwiJPNMarXeNXkHz5SgWEK
       - url: https://generator03.infra.shinzo.network:8445
-        peer: /dns4/generator03.infra.shinzo.network/tcp/9176/p2p/12D3KooWCthjY1CT2Ug7zhyW3jZZugeNnqHrKcpKRWEyU4dJVTL6
+        peer: /dns4/generator03.infra.shinzo.network/tcp/9176/p2p/12D3KooWApLHuCqjGhRaRiYcQw7E4cMQKpQjsS11rT795fjkiCDV
       - url: https://generator04.infra.shinzo.network:8445
         peer: /dns4/generator04.infra.shinzo.network/tcp/9177/p2p/12D3KooWP7Dy4QevtXX64po3L1MG1Je5m5Dmj81CArTfs76TuPxj
 shinzo:
@@ -136,12 +136,12 @@ pruner:
 #     max_blocks: 1000  # Optional; overrides pruner.max_blocks for this chain
 #     mode: tokens  # Optional; "full" (default) or "tokens": block headers and the signed evidence for the assets only
 #     # Required in tokens mode, refused in full mode:
-#     caip2: eip155:1  # The chain's CAIP-2 ID
+#     caip2: eip155:1  # The chain's CAIP-2 ID; tron:728126428 for Tron mainnet
 #     signers: [<generator key>, <generator key>]  # The generators whose attestations count, as compressed secp256k1 keys in lower-case hex
-#     required: 2  # How many of the signers must agree on a block
+#     required: 2  # How many of the signers must agree on a block; on Tron more than half of them
 #     assets:
-#       - { id: 8d0d000ee44948fc98c9b98a4fa4921476f08b0d, supply_slot: "0x35" }  # Contract address and the storage slot of its total supply
-#     start: { block: <height>, hash: <0x block hash> }  # The first block verified; its hash in lower-case hex
+#       - { id: 8d0d000ee44948fc98c9b98a4fa4921476f08b0d, supply_slot: "0x35" }  # Contract address and the storage slot of its total supply; on Tron the address without its 41 prefix, and no slot
+#     start: { block: <height>, hash: <0x block hash> }  # The first block verified; its hash in lower-case hex, on Tron 0x and the block ID
 #     generators:
 #       - url: http://35.254.135.221:8080
 #         peer: /ip4/35.254.135.221/tcp/9171/p2p/12D3KooWDUdHSCXBM5Wb7te6ZdWMgqddw7tJ7npWSzXK5tQgBsbT
