@@ -9,6 +9,22 @@ defradb:
     retry_base_delay_ms: 1000       # Base delay for exponential backoff (1s, 2s, 4s, 8s, 16s)
     reconnect_interval_ms: 60000    # Check for disconnected peers every 60 seconds
     enable_auto_reconnect: true     # Automatically reconnect to failed/disconnected peers
+    # Explicit libp2p resource-manager limits. Without these libp2p autoscales from the
+    # memory the process can see, which in a container is the machine's and not the
+    # cgroup's, and peers start resetting streams with StreamResourceLimitExceeded (4098).
+    # Sized for a 16GB node. Invariant: resource_memory_mib < GOMEMLIMIT < the memory limit.
+    #
+    # Resolved limits vs. the autoscaled ones these replace (autoscale @16GiB in brackets):
+    #   streams inbound per peer 5376 [2304]   system memory 10368MiB [16512MiB, over the limit]
+    #   inbound conns             704 [1088]   fds              8192 [1024]
+    # The remaining ~4GiB under GOMEMLIMIT is for badger and the host's own work.
+    #
+    # These knobs scale the per-peer, per-protocol and system scopes only. The per-stream
+    # (16MiB), per-protocol-per-peer (16MiB) and per-connection (32MiB) memory ceilings are
+    # constant at every budget and cannot be raised from here.
+    resource_memory_mib: 10240
+    resource_file_descriptors: 8192  # Must be <= the process ulimit -n
+    max_streams_per_peer: 4096       # Per direction. Must exceed 256, the unscaled base, or it is a no-op.
   store:
     path: "./.defra"
     # Badger memory configuration
@@ -27,11 +43,11 @@ chains:
   - prefix: Ethereum__Mainnet
     generators:
       - url: https://generator01.infra.shinzo.network:8445
-        peer: /dns4/generator01.infra.shinzo.network/tcp/9174/p2p/12D3KooWHVQHUMxWmSwCHVPZ2pE1xzwjjNJbC7UmcwyqxJUmxRwV
+        peer: /dns4/generator01.infra.shinzo.network/tcp/9174/p2p/12D3KooWJETBXv7t15hXHM6Y5V58wPnm5y7iY41LU2PbCY9xDNBt
       - url: https://generator02.infra.shinzo.network:8445
-        peer: /dns4/generator02.infra.shinzo.network/tcp/9175/p2p/12D3KooWKZvZTTWxAGVwBfpVrk6guEt4ZwSXPQogZNUa5pUnV4nR
+        peer: /dns4/generator02.infra.shinzo.network/tcp/9175/p2p/12D3KooWGw272Ddu6NZXzSqAdwwwMWmwiJPNMarXeNXkHz5SgWEK
       - url: https://generator03.infra.shinzo.network:8445
-        peer: /dns4/generator03.infra.shinzo.network/tcp/9176/p2p/12D3KooWCthjY1CT2Ug7zhyW3jZZugeNnqHrKcpKRWEyU4dJVTL6
+        peer: /dns4/generator03.infra.shinzo.network/tcp/9176/p2p/12D3KooWApLHuCqjGhRaRiYcQw7E4cMQKpQjsS11rT795fjkiCDV
       - url: https://generator04.infra.shinzo.network:8445
         peer: /dns4/generator04.infra.shinzo.network/tcp/9177/p2p/12D3KooWP7Dy4QevtXX64po3L1MG1Je5m5Dmj81CArTfs76TuPxj
 shinzo:
@@ -49,12 +65,13 @@ shinzo:
   batch_processing_enabled: true     # Enable batch processing for efficiency
   batch_max_views_per_job: 50         # Split large batches to prevent memory issues
   batch_query_cache_size: 1000        # Cache query templates for reuse
-  # Attestation Processing Settings
+  # Attestation Processing Settings, for each enabled chain
   doc_worker_count: 32
   doc_queue_size: 50000
   # Event Replication Filter
   # Controls which P2P documents the host stores. Blocks are checked only
   # against block_range; BlockSignatures and SnapshotSignatures always pass.
+  # Only on a host serving one chain.
   event_filter:
     enabled: false                 # Set to false to accept all documents (no filtering)
     # Mode: "allowlist" (default) - only accept documents matching a group.
@@ -110,30 +127,62 @@ pruner:
   max_blocks: 1000         # Newest block heights kept; documents at older heights are deleted
   interval_seconds: 30      # How often to check and prune
   prune_history: true       # true: each prune also deletes the removed docs' block history (walks their DAG, slower per prune); false keeps it, so the blockstore only grows.
+  max_docs_per_cycle: 50000 # Documents removed per cycle. Must exceed the arrival rate over one interval.
+# chains lists the chains this host serves, one or more. Without it the host serves Ethereum
+# mainnet with the built-in schema. A chain's schema comes from its generators, tried in order. A
+# chain dropped from the list is unsubscribed at the next start; its data stays until the store is
+# wiped.
+# chains:
+#   - prefix: Ethereum__Mainnet
+#     max_blocks: 1000  # Optional; overrides pruner.max_blocks for this chain
+#     mode: tokens  # Optional; "full" (default) or "tokens": block headers and the signed evidence for the assets only
+#     # Required in tokens mode, refused in full mode:
+#     caip2: eip155:1  # The chain's CAIP-2 ID
+#     signers: [<generator key>, <generator key>]  # The generators whose attestations count, as compressed secp256k1 keys in lower-case hex
+#     required: 2  # How many of the signers must agree on a block
+#     assets:
+#       - { id: 8d0d000ee44948fc98c9b98a4fa4921476f08b0d, supply_slot: "0x35" }  # Contract address and the storage slot of its total supply
+#     start: { block: <height>, hash: <0x block hash> }  # The first block verified; its hash in lower-case hex
+#     generators:
+#       - url: http://35.254.135.221:8080
+#         peer: /ip4/35.254.135.221/tcp/9171/p2p/12D3KooWDUdHSCXBM5Wb7te6ZdWMgqddw7tJ7npWSzXK5tQgBsbT
+schema:
+  indexer_schema_endpoint: /api/v1/schema
+  http_client_timeout_secs: 30
+  # ⚠ auth_token is NOT configurable in this file (the field uses yaml:"-").
+  # You MUST set the token via the INDEXER_SCHEMA_ENDPOINT_AUTH_TOKEN environment variable.
+  # Example: INDEXER_SCHEMA_ENDPOINT_AUTH_TOKEN=my-secret-token
 logger:
-  development: false
+  development: true
   level: "info"
 host:
   lens_registry_path: "./.defra/lens"
   health_server_port: 8080
   open_browser_on_start: false
-  # Snapshot Bootstrap - download historical data from an indexer on first startup.
+  # Snapshot Bootstrap - download historical data from an indexer on first startup. Only on a
+  # host serving Ethereum mainnet alone.
   # Import runs only with enabled: true and indexer_url set to an indexer that serves snapshots.
   snapshot:
     enabled: false
     historical_ranges:
       - start: 24528700
         end: 24528999
+  # Tokens-mode state reads (POST /api/v1/state) get a listener of their own, started only when the
+  # SHINZO_STATE_ADDR environment variable is set, for example 127.0.0.1:8390. It has no
+  # authentication, so bind it to a private address.
+
 EOF
 
 sudo tee ~/docker-compose.yml <<'EOF'
 networks:
   shinzo-net:
     driver: bridge
+    driver_opts:
+      com.docker.network.driver.mtu: 1450
 
 services:
   shinzo-host:
-    image: ghcr.io/shinzonetwork/shinzo-host-client:ethereum-mainnet-latest
+    image: ghcr.io/shinzonetwork/shinzo-host-client:multichain-latest
     user: "1001:1001" # update to match your user and group id.
     mem_limit: 16g
     mem_reservation: 13g
@@ -142,14 +191,15 @@ services:
     networks:
       - shinzo-net
     ports:
-      - "443:9181"  # DefraDB API (internal network access)
-      - "444:9182"  # GraphQL Playground 
+      - "9181:9181"  # DefraDB API (internal network access)
+      - "9182:9182"  # GraphQL Playground
       - "9171:9171"  # P2P networking (still needs external access)
+      - "8080:8080" # Health + status routes
     volumes:
-      - ~/data/defradb:/app/.defra
-      - ~/data/keys:/app/.defra/keys
-      - ~/data/lens:/app/.defra/lens
-      - ~/config.yaml:/app/config.yaml:ro
+      - /srv/data/defradb:/app/.defra
+      - /srv/data/keys:/app/.defra/keys
+      - /srv/data/lens:/app/.defra/lens
+      - ./config.yaml:/app/config.yaml:ro
     environment:
       - DEFRA_URL=0.0.0.0:9181
       - GOMEMLIMIT=14GiB
@@ -157,6 +207,7 @@ services:
       - LOG_SOURCE=false
       - LOG_STACKTRACE=false
       - ALLOWED_ORIGINS=https://*.shinzo.network
+      - LIBP2P_TCP_REUSEPORT=false
 
       # Metrics (off unless OTEL_METRICS_EXPORTER is set)
       - OTEL_METRICS_EXPORTER=${OTEL_METRICS_EXPORTER:-}
@@ -171,152 +222,10 @@ services:
       timeout: 30s
       retries: 10
       start_period: 120s
-
-  nginx:
-    image: nginx:alpine
-    ports:
-      - "8080:8080"  # health/registration surface the dashboard probes
-      - "80:80"
-    volumes:
-      - ./nginx.conf:/etc/nginx/nginx.conf:ro
-      - ~/ssl/nginx.crt:/etc/nginx/ssl/nginx.crt:ro
-      - ~/ssl/nginx.key:/etc/nginx/ssl/nginx.key:ro
-    depends_on:
-      - shinzo-host
-    networks:
-      - shinzo-net
-    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "100m"
+        max-file: "3"
 EOF
 
-sudo tee ~/nginx.conf <<'EOF'
-events { worker_connections 1024; }
-
-http {
-  resolver 127.0.0.11 valid=10s;
-
-  map $http_origin $cors_origin {
-    default "";
-    "https://explorer.shinzo.network" $http_origin;
-  }
-
-  server {
-    listen 80;
-    listen 443 ssl;
-    listen 8080;
-    server_name api.shinzo.network;
-
-    ssl_certificate     /etc/nginx/ssl/nginx.crt;
-    ssl_certificate_key /etc/nginx/ssl/nginx.key;
-    ssl_protocols       TLSv1.2 TLSv1.3;
-    ssl_ciphers         HIGH:!aNULL:!MD5;
-
-    set $backend "shinzo-host";
-
-    location = /metrics {
-      if ($request_method = OPTIONS) {
-        add_header 'Access-Control-Allow-Origin'  $cors_origin always;
-        add_header 'Access-Control-Allow-Methods' 'GET, OPTIONS' always;
-        add_header 'Access-Control-Allow-Headers' 'Authorization, Content-Type, Accept, Origin' always;
-        add_header 'Access-Control-Max-Age'       3600 always;
-        add_header 'Vary'                         'Origin' always;
-        return 204;
-      }
-      add_header 'Access-Control-Allow-Origin'  $cors_origin always;
-      add_header 'Access-Control-Allow-Methods' 'GET, OPTIONS' always;
-      add_header 'Access-Control-Allow-Headers' 'Authorization, Content-Type, Accept, Origin' always;
-      add_header 'Vary'                         'Origin' always;
-      proxy_pass http://$backend:8080/metrics;
-      proxy_set_header Host $host;
-    }
-
-    location = /health {
-      if ($request_method = OPTIONS) {
-        add_header 'Access-Control-Allow-Origin'  $cors_origin always;
-        add_header 'Access-Control-Allow-Methods' 'GET, OPTIONS' always;
-        add_header 'Access-Control-Allow-Headers' 'Authorization, Content-Type, Accept, Origin' always;
-        add_header 'Access-Control-Max-Age'       3600 always;
-        add_header 'Vary'                         'Origin' always;
-        return 204;
-      }
-      add_header 'Access-Control-Allow-Origin'  $cors_origin always;
-      add_header 'Access-Control-Allow-Methods' 'GET, OPTIONS' always;
-      add_header 'Access-Control-Allow-Headers' 'Authorization, Content-Type, Accept, Origin' always;
-      add_header 'Vary'                         'Origin' always;
-      proxy_pass http://$backend:8080/health;
-      proxy_set_header Host $host;
-    }
-
-    location = /registration {
-      if ($request_method = OPTIONS) {
-        add_header 'Access-Control-Allow-Origin'  $cors_origin always;
-        add_header 'Access-Control-Allow-Methods' 'GET, OPTIONS' always;
-        add_header 'Access-Control-Allow-Headers' 'Authorization, Content-Type, Accept, Origin' always;
-        add_header 'Access-Control-Max-Age'       3600 always;
-        add_header 'Vary'                         'Origin' always;
-        return 204;
-      }
-      add_header 'Access-Control-Allow-Origin'  $cors_origin always;
-      add_header 'Access-Control-Allow-Methods' 'GET, OPTIONS' always;
-      add_header 'Access-Control-Allow-Headers' 'Authorization, Content-Type, Accept, Origin' always;
-      add_header 'Vary'                         'Origin' always;
-      proxy_pass http://$backend:8080/registration;
-      proxy_set_header Host $host;
-      proxy_set_header X-Forwarded-Host $host;
-      proxy_set_header X-Forwarded-Proto $scheme;
-    }
-
-    location = /registration-app {
-      if ($request_method = OPTIONS) {
-        add_header 'Access-Control-Allow-Origin'  $cors_origin always;
-        add_header 'Access-Control-Allow-Methods' 'GET, OPTIONS' always;
-        add_header 'Access-Control-Allow-Headers' 'Authorization, Content-Type, Accept, Origin' always;
-        add_header 'Access-Control-Max-Age'       3600 always;
-        add_header 'Vary'                         'Origin' always;
-        return 204;
-      }
-      add_header 'Access-Control-Allow-Origin'  $cors_origin always;
-      add_header 'Access-Control-Allow-Methods' 'GET, OPTIONS' always;
-      add_header 'Access-Control-Allow-Headers' 'Authorization, Content-Type, Accept, Origin' always;
-      add_header 'Vary'                         'Origin' always;
-      proxy_pass http://$backend:8080/registration-app;
-      proxy_set_header Host $host;
-      proxy_set_header X-Forwarded-Host $host;
-      proxy_set_header X-Forwarded-Proto $scheme;
-    }
-
-    location = /api/v0/graphql {
-      if ($request_method = OPTIONS) {
-        add_header 'Access-Control-Allow-Origin'  $cors_origin always;
-        add_header 'Access-Control-Allow-Methods' 'GET, POST, PUT, DELETE, OPTIONS' always;
-        add_header 'Access-Control-Allow-Headers' 'Authorization, Content-Type, Accept, Origin' always;
-        add_header 'Access-Control-Max-Age'       3600 always;
-        add_header 'Vary'                         'Origin' always;
-        return 204;
-      }
-      add_header 'Access-Control-Allow-Origin'  $cors_origin always;
-      add_header 'Access-Control-Allow-Methods' 'GET, POST, PUT, DELETE, OPTIONS' always;
-      add_header 'Access-Control-Allow-Headers' 'Authorization, Content-Type, Accept, Origin' always;
-      add_header 'Vary'                         'Origin' always;
-      proxy_pass http://$backend:9181/api/v0/graphql;
-      proxy_set_header Host $host;
-    }
-
-    location / {
-      if ($request_method = OPTIONS) {
-        add_header 'Access-Control-Allow-Origin'  $cors_origin always;
-        add_header 'Access-Control-Allow-Methods' 'GET, POST, PUT, DELETE, OPTIONS' always;
-        add_header 'Access-Control-Allow-Headers' 'Authorization, Content-Type, Accept, Origin' always;
-        add_header 'Access-Control-Max-Age'       3600 always;
-        add_header 'Vary'                         'Origin' always;
-        return 204;
-      }
-      add_header 'Access-Control-Allow-Origin'  $cors_origin always;
-      add_header 'Access-Control-Allow-Methods' 'GET, POST, PUT, DELETE, OPTIONS' always;
-      add_header 'Access-Control-Allow-Headers' 'Authorization, Content-Type, Accept, Origin' always;
-      add_header 'Vary'                         'Origin' always;
-      proxy_pass http://$backend:9181;
-      proxy_set_header Host $host;
-    }
-  }
-}
-EOF
