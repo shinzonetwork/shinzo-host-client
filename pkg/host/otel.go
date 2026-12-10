@@ -21,7 +21,7 @@ type hostMetrics struct {
 	attestations       metric.Int64Counter
 	attestationTime    metric.Float64Histogram
 	processingTime     metric.Float64Histogram
-	chains            map[string]*chainInstruments // By chain prefix; not changed after the host is built
+	chains             map[string]*chainInstruments // By chain prefix; not changed after the host is built
 	gaugesRegistration metric.Registration
 }
 
@@ -136,72 +136,43 @@ func (m *hostMetrics) chain(prefix string) *chainInstruments {
 	return m.chains[prefix]
 }
 
+// int64Gauge creates an observable gauge, handing any error to OTel.
+func int64Gauge(meter metric.Meter, name, description string, opts ...metric.Int64ObservableGaugeOption) metric.Int64ObservableGauge {
+	g, err := meter.Int64ObservableGauge(name, append([]metric.Int64ObservableGaugeOption{metric.WithDescription(description)}, opts...)...)
+	if err != nil {
+		otel.Handle(err)
+	}
+	return g
+}
+
 func registerHostGauges(h *Host) metric.Registration {
 	meter := otel.Meter(meterName)
-	height, err := meter.Int64ObservableGauge("shinzo.host.block.height",
-		metric.WithDescription("Newest block this host attested on the chain since it started."),
-		metric.WithUnit("{block}"),
-	)
-	if err != nil {
-		otel.Handle(err)
-	}
-	received, err := meter.Int64ObservableGauge("shinzo.host.block.received",
-		metric.WithDescription("Highest block number in a verified block signature from peers, by chain."),
-		metric.WithUnit("{block}"),
-	)
-	if err != nil {
-		otel.Handle(err)
-	}
-	queued, err := meter.Int64ObservableGauge("shinzo.host.queue.documents",
-		metric.WithDescription("Block signatures waiting in the chain's attestation queue."),
-		metric.WithUnit("{document}"),
-	)
-	if err != nil {
-		otel.Handle(err)
-	}
-	views, err := meter.Int64ObservableGauge("shinzo.host.views",
-		metric.WithDescription("Views registered on this host."),
-		metric.WithUnit("{view}"),
-	)
-	if err != nil {
-		otel.Handle(err)
-	}
-	peers, err := meter.Int64ObservableGauge("shinzo.p2p.peers",
-		metric.WithDescription("Unique peers connected to the embedded DefraDB node."),
-		metric.WithUnit("{peer}"),
-	)
-	if err != nil {
-		otel.Handle(err)
-	}
+	height := int64Gauge(meter, "shinzo.host.block.height",
+		"Newest block this host attested on the chain since it started.",
+		metric.WithUnit("{block}"))
+	received := int64Gauge(meter, "shinzo.host.block.received",
+		"Highest block number in a verified block signature from peers, by chain.",
+		metric.WithUnit("{block}"))
+	queued := int64Gauge(meter, "shinzo.host.queue.documents",
+		"Block signatures waiting in the chain's attestation queue.",
+		metric.WithUnit("{document}"))
+	views := int64Gauge(meter, "shinzo.host.views",
+		"Views registered on this host.",
+		metric.WithUnit("{view}"))
+	peers := int64Gauge(meter, "shinzo.p2p.peers",
+		"Unique peers connected to the embedded DefraDB node.",
+		metric.WithUnit("{peer}"))
 
-	enabled, err := meter.Int64ObservableGauge("shinzo.host.chain.enabled",
-		metric.WithDescription("Whether the host serves the chain at this start (1) or not (0), with the reason when it does not. Includes configured chains that are not enabled and stored chains the config no longer lists."),
-		metric.WithUnit("1"),
-	)
-	if err != nil {
-		otel.Handle(err)
-	}
-	ready, err := meter.Int64ObservableGauge("shinzo.host.chain.ready",
-		metric.WithDescription("Whether the chain is ready (1) or not (0): enabled, with its last document, or the host's start before its first, within the ready window."),
-		metric.WithUnit("1"),
-	)
-	if err != nil {
-		otel.Handle(err)
-	}
-	lastDocument, err := meter.Int64ObservableGauge("shinzo.host.document.last_received.timestamp",
-		metric.WithDescription("Unix time of the last document a peer sent the chain, reported after the first."),
-		metric.WithUnit("s"),
-	)
-	if err != nil {
-		otel.Handle(err)
-	}
-	cutoff, err := meter.Int64ObservableGauge("shinzo.host.prune.cutoff",
-		metric.WithDescription("The chain's pruner cutoff: blocks at or below it are pruned. Reported once the pruner sets one."),
-		metric.WithUnit("{block}"),
-	)
-	if err != nil {
-		otel.Handle(err)
-	}
+	enabled := int64Gauge(meter, "shinzo.host.chain.enabled",
+		"Whether the host serves the chain at this start (1) or not (0), with the reason when it does not. Includes configured chains that are not enabled and stored chains the config no longer lists.")
+	ready := int64Gauge(meter, "shinzo.host.chain.ready",
+		"Whether the chain is ready (1) or not (0): enabled, with its last document, or the host's start before its first, within the ready window.")
+	lastDocument := int64Gauge(meter, "shinzo.host.document.last_received.timestamp",
+		"Unix time of the last document a peer sent the chain, reported after the first.",
+		metric.WithUnit("s"))
+	cutoff := int64Gauge(meter, "shinzo.host.prune.cutoff",
+		"The chain's pruner cutoff: blocks at or below it are pruned. Reported once the pruner sets one.",
+		metric.WithUnit("{block}"))
 
 	registration, err := meter.RegisterCallback(func(ctx context.Context, o metric.Observer) error {
 		if h.metrics != nil {
