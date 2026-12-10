@@ -598,6 +598,7 @@ func StartHostingWithEventSubscription(cfg *config.Config) (*Host, error) { //no
 			p := pruner.NewPruner(&chainCfg, defraNode, pruned[i].cutoff, pruned[i].collections)
 			p.SetRetainHistory(cfg.HostConfig.Snapshot.Enabled)
 			p.SetFloor(newHost.floors[c.Prefix])
+			p.SetMinAttestations(cfg.Shinzo.MinimumAttestations)
 
 			if err := p.Start(ctx); err != nil {
 				logger.Sugar.Warnf("Failed to start pruner: %v (chain: %s)", err, c.Prefix)

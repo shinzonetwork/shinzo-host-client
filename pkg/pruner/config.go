@@ -20,13 +20,17 @@ type Config struct {
 // across all of them, and at one height it deletes the dependents before the block. It orders on
 // each collection's height field, so that field has to be indexed.
 type CollectionConfig struct {
-	Prefix     string // The chain's prefix, which the pruner names in its log lines
-	Block      chain.Collection
-	Dependents []chain.Collection
+	Prefix string // The chain's prefix, which the pruner names in its log lines
+	Block  chain.Collection
+	// Attestation, when set, is queried for the highest attested block height instead of Block so
+	// unattested blocks cannot advance the retention cutoff.
+	Attestation chain.Collection
+	Dependents  []chain.Collection
 }
 
 // CollectionConfigFor returns the collections to prune for a chain: its height table, Block or a
-// tokens-mode chain's Header, and every other collection of the chain as a dependent.
+// tokens-mode chain's Header, and every other collection of the chain as a dependent. On full-mode
+// chains Attestation is set to AttestationRecord so pruning follows attested heights.
 func CollectionConfigFor(c chain.Collections) CollectionConfig {
 	if c.TokensMode() {
 		return CollectionConfig{
@@ -36,8 +40,9 @@ func CollectionConfigFor(c chain.Collections) CollectionConfig {
 		}
 	}
 	return CollectionConfig{
-		Prefix: c.Prefix,
-		Block:  c.Block,
+		Prefix:      c.Prefix,
+		Block:       c.Block,
+		Attestation: c.AttestationRecord,
 		Dependents: []chain.Collection{
 			c.AccessListEntry,
 			c.Log,
