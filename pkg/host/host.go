@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/shinzonetwork/shinzo-evidence-codec/rule"
 	"github.com/shinzonetwork/shinzo-host-client/config"
 	"github.com/shinzonetwork/shinzo-host-client/pkg/accounting"
 	"github.com/shinzonetwork/shinzo-host-client/pkg/acp"
@@ -25,9 +26,11 @@ import (
 	"github.com/shinzonetwork/shinzo-host-client/pkg/logger"
 	playgroundserver "github.com/shinzonetwork/shinzo-host-client/pkg/playground"
 	"github.com/shinzonetwork/shinzo-host-client/pkg/pruner"
+	"github.com/shinzonetwork/shinzo-host-client/pkg/schema"
 	"github.com/shinzonetwork/shinzo-host-client/pkg/server"
 	"github.com/shinzonetwork/shinzo-host-client/pkg/shinzohub"
 	"github.com/shinzonetwork/shinzo-host-client/pkg/signer"
+	"github.com/shinzonetwork/shinzo-host-client/pkg/verifier"
 	"github.com/shinzonetwork/shinzo-host-client/pkg/view"
 	"github.com/sourcenetwork/corelog"
 	"github.com/sourcenetwork/defradb/client"
@@ -166,6 +169,10 @@ type Host struct {
 	// the chain a billed view reads. Nil when recording is off.
 	attesters map[string]*observedAttesters
 
+	// floors holds each tokens-mode chain's lowest unverified height, by prefix, which its verifier
+	// writes and its pruner reads.
+	floors map[string]*pruner.Floor
+
 	healthServer *server.HealthServer
 	metrics      *server.HostMetrics
 	instruments  hostMetrics
@@ -174,6 +181,8 @@ type Host struct {
 
 	pruners []*pruner.Pruner // One document pruner per chain with all its tables stored
 	// pruneGuardStop context.CancelFunc // Stops the prune guard goroutine
+
+	verifiers sync.WaitGroup // One block verifier per enabled tokens-mode chain
 }
 
 // StartHosting starts the host application with the provided configuration. It initializes DefraDB, sets up the view manager and health server, and optionally subscribes to ShinzoHub events. This is the main entry point for starting the host.
@@ -213,6 +222,16 @@ func StartHostingWithEventSubscription(cfg *config.Config) (*Host, error) { //no
 	if err := config.CheckChainSettings(cfg); err != nil {
 		return nil, err
 	}
+	// The evidence codec's rule checks a tokens-mode chain's caip2, signers, required and assets.
+	// It runs here, and not in LoadConfig, so a config built in code is checked too.
+	for _, c := range cfg.Chains {
+		if c.Mode != chain.ModeTokens {
+			continue
+		}
+		if _, err := rule.New(c.RuleConfig()); err != nil {
+			return nil, fmt.Errorf("chain %s: %w", c.Prefix, err)
+		}
+	}
 	// The event filter and snapshots use only the first chain. Config allows them only on a host
 	// serving one chain, and that host does not start when its chain is disabled.
 	served := cfg.Chains[0]
@@ -224,7 +243,7 @@ func StartHostingWithEventSubscription(cfg *config.Config) (*Host, error) { //no
 	var rule *RetentionRule
 	if cfg.Pruner.Enabled {
 		for _, c := range cfg.Chains {
-			pruned = append(pruned, prunedChain{collections: pruner.CollectionConfigFor(chain.EVM(c.Prefix)), cutoff: &pruner.Cutoff{}})
+			pruned = append(pruned, prunedChain{collections: pruner.CollectionConfigFor(c.Collections()), cutoff: &pruner.Cutoff{}})
 		}
 		// With snapshots enabled the pruners retain history and never set a cutoff.
 		if !cfg.HostConfig.Snapshot.Enabled {
@@ -283,7 +302,7 @@ func StartHostingWithEventSubscription(cfg *config.Config) (*Host, error) { //no
 	enabled := make([]chain.Collections, len(applier.enabled))
 	enabledPrefixes := make([]string, len(applier.enabled))
 	for i, c := range applier.enabled {
-		enabled[i] = chain.EVM(c.Prefix)
+		enabled[i] = c.Collections()
 		enabledPrefixes[i] = c.Prefix
 	}
 
@@ -306,7 +325,12 @@ func StartHostingWithEventSubscription(cfg *config.Config) (*Host, error) { //no
 	// chains.
 	chainMetrics := make([]*server.ChainMetrics, len(cfg.Chains))
 	for i, c := range cfg.Chains {
-		chainMetrics[i] = &server.ChainMetrics{Prefix: c.Prefix, Enabled: slices.Contains(enabledPrefixes, c.Prefix), Reason: applier.reasons[c.Prefix]}
+		chainMetrics[i] = &server.ChainMetrics{
+			Prefix:  c.Prefix,
+			Enabled: slices.Contains(enabledPrefixes, c.Prefix),
+			Tokens:  c.Mode == chain.ModeTokens,
+			Reason:  applier.reasons[c.Prefix],
+		}
 		if pruned != nil {
 			chainMetrics[i].Cutoff = pruned[i].cutoff
 		}
@@ -326,6 +350,12 @@ func StartHostingWithEventSubscription(cfg *config.Config) (*Host, error) { //no
 		metrics:                server.NewHostMetrics(chainMetrics...),
 		instruments:            newHostMetrics(enabled),
 		attesters:              attesters,
+		floors:                 make(map[string]*pruner.Floor),
+	}
+	for _, c := range cfg.Chains {
+		if c.Mode == chain.ModeTokens {
+			newHost.floors[c.Prefix] = &pruner.Floor{}
+		}
 	}
 	logger.Sugar.Info("🔐 Block signature verifier initialized")
 
@@ -567,12 +597,27 @@ func StartHostingWithEventSubscription(cfg *config.Config) (*Host, error) { //no
 			}
 			p := pruner.NewPruner(&chainCfg, defraNode, pruned[i].cutoff, pruned[i].collections)
 			p.SetRetainHistory(cfg.HostConfig.Snapshot.Enabled)
+			p.SetFloor(newHost.floors[c.Prefix])
 
 			if err := p.Start(ctx); err != nil {
 				logger.Sugar.Warnf("Failed to start pruner: %v (chain: %s)", err, c.Prefix)
 			}
 
 			newHost.pruners = append(newHost.pruners, p)
+		}
+	}
+
+	if defraNode != nil {
+		documentsClient := schema.NewSchemaHTTPClient(cfg.Schema)
+		for _, c := range applier.enabled {
+			if c.Mode != chain.ModeTokens {
+				continue
+			}
+			v, err := verifier.New(defraNode, c, c.Collections(), newHost.verifierHooks(c, documentsClient))
+			if err != nil {
+				return nil, err
+			}
+			newHost.verifiers.Go(func() { v.Run(processingCtx) })
 		}
 	}
 
@@ -780,6 +825,16 @@ func (h *Host) Close(ctx context.Context) error {
 		case <-h.listenerDone:
 		case <-ctx.Done():
 		}
+	}
+	// The verifiers query DefraDB, so they stop before it closes, within the same budget.
+	verifiersDone := make(chan struct{})
+	go func() {
+		h.verifiers.Wait()
+		close(verifiersDone)
+	}()
+	select {
+	case <-verifiersDone:
+	case <-ctx.Done():
 	}
 
 	if h.NetworkHandler != nil {

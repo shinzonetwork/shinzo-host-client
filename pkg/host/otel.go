@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/shinzonetwork/shinzo-host-client/pkg/chain"
 	"github.com/shinzonetwork/shinzo-host-client/pkg/defradb"
@@ -202,6 +203,10 @@ func registerHostGauges(h *Host) metric.Registration {
 			if m := h.chainMetrics(c.Prefix); m != nil {
 				if b := m.CurrentBlock(); b > 0 {
 					o.ObserveInt64(height, b, ci.chain)
+				}
+				if held, since, ok := m.Held(); ok {
+					o.ObserveInt64(heldHeight, held, ci.chain)
+					o.ObserveFloat64(holdAge, time.Since(since).Seconds(), ci.chain)
 				}
 			}
 			if b := ci.received.Load(); b > 0 {

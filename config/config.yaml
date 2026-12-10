@@ -3,10 +3,6 @@ defradb:
   keyring_secret: "pingpong"
   p2p:
     enabled: true
-    bootstrap_peers:
-      - '/ip4/35.254.135.221/tcp/9171/p2p/12D3KooWDUdHSCXBM5Wb7te6ZdWMgqddw7tJ7npWSzXK5tQgBsbT' # IND1
-      - '/ip4/34.57.239.57/tcp/9171/p2p/12D3KooWBAgCEJHYqzuCFEXzjsw2CnV9JqvqMgTKYDww58aCxwW5' # IND2
-      - '/ip4/34.134.119.63/tcp/9171/p2p/12D3KooWQQTuSQaz4HfuvnJHakkQy3PhWbKBBbS3RkmBw4ZsFkyT' # IND3
     listen_addr: "/ip4/0.0.0.0/tcp/9171"
     max_retries: 5                  # Number of connection attempts before marking peer as failed
     retry_base_delay_ms: 1000       # Base delay for exponential backoff (1s, 2s, 4s, 8s, 16s)
@@ -40,6 +36,19 @@ defradb:
     # num_level_zero_tables_stall: 40  # L0 tables that trigger write stalls
     # Badger value log configuration
     value_log_file_size_mb: 128     # Size of each vlog file (smaller = faster GC)
+# The chain this host serves. Its schema comes from its generators, tried in order, and the host
+# dials each generator's peer.
+chains:
+  - prefix: Ethereum__Mainnet
+    generators:
+      - url: https://generator01.infra.shinzo.network:8445
+        peer: /dns4/generator01.infra.shinzo.network/tcp/9174/p2p/12D3KooWHVQHUMxWmSwCHVPZ2pE1xzwjjNJbC7UmcwyqxJUmxRwV
+      - url: https://generator02.infra.shinzo.network:8445
+        peer: /dns4/generator02.infra.shinzo.network/tcp/9175/p2p/12D3KooWKZvZTTWxAGVwBfpVrk6guEt4ZwSXPQogZNUa5pUnV4nR
+      - url: https://generator03.infra.shinzo.network:8445
+        peer: /dns4/generator03.infra.shinzo.network/tcp/9176/p2p/12D3KooWCthjY1CT2Ug7zhyW3jZZugeNnqHrKcpKRWEyU4dJVTL6
+      - url: https://generator04.infra.shinzo.network:8445
+        peer: /dns4/generator04.infra.shinzo.network/tcp/9177/p2p/12D3KooWP7Dy4QevtXX64po3L1MG1Je5m5Dmj81CArTfs76TuPxj
 shinzo:
   minimum_attestations: 1
   start_height: 0 # Indexer auto-detects from chain tip
@@ -81,7 +90,7 @@ shinzo:
     # In blocklist mode a document is rejected if it matches any enabled group.
     groups:
       - name: "uniswap-v3"       # Human-readable label (for logs)
-        enabled: true             # Set to false to disable this group without removing it
+        enabled: false             # Set to false to disable this group without removing it
         # Contract filters - match documents by on-chain address.
         # "types" controls which collection types this address applies to:
         #   "transaction" - matches tx.to field
@@ -101,7 +110,7 @@ shinzo:
             # topic2: "0x..."    # Optional: filter by indexed param 2
             # topic3: "0x..."    # Optional: filter by indexed param 3
       - name: "stablecoins"
-        enabled: true
+        enabled: false
         contracts:
           - name: "USDT"
             address: "0xdAC17F958D2ee523a2206206994597C13D831ec7"
@@ -125,6 +134,14 @@ pruner:
 # chains:
 #   - prefix: Ethereum__Mainnet
 #     max_blocks: 1000  # Optional; overrides pruner.max_blocks for this chain
+#     mode: tokens  # Optional; "full" (default) or "tokens": block headers and the signed evidence for the assets only
+#     # Required in tokens mode, refused in full mode:
+#     caip2: eip155:1  # The chain's CAIP-2 ID
+#     signers: [<generator key>, <generator key>]  # The generators whose attestations count, as compressed secp256k1 keys in lower-case hex
+#     required: 2  # How many of the signers must agree on a block
+#     assets:
+#       - { id: 8d0d000ee44948fc98c9b98a4fa4921476f08b0d, supply_slot: "0x35" }  # Contract address and the storage slot of its total supply
+#     start: { block: <height>, hash: <0x block hash> }  # The first block verified; its hash in lower-case hex
 #     generators:
 #       - url: http://35.254.135.221:8080
 #         peer: /ip4/35.254.135.221/tcp/9171/p2p/12D3KooWDUdHSCXBM5Wb7te6ZdWMgqddw7tJ7npWSzXK5tQgBsbT
@@ -149,3 +166,6 @@ host:
     historical_ranges:
       - start: 24528700
         end: 24528999
+  # Tokens-mode state reads (POST /api/v1/state) get a listener of their own, started only when the
+  # SHINZO_STATE_ADDR environment variable is set, for example 127.0.0.1:8390. It has no
+  # authentication, so bind it to a private address.
