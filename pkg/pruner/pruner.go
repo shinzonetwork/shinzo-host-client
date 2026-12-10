@@ -67,6 +67,9 @@ type Pruner struct {
 	retainHistory bool
 	// floor is a tokens-mode chain's lowest unverified height, or nil on a full-mode chain.
 	floor *Floor
+	// minAttestations is the minimum vote_count an attestation record must carry to advance the
+	// cutoff when collections.Attestation is set. Values <= 0 default to 1.
+	minAttestations int
 	// heightPrunable is the subset of Dependents the sweep can order on.
 	heightPrunable []chain.Collection
 	stopChan       chan struct{}
@@ -118,6 +121,12 @@ func (p *Pruner) SetRetainHistory(retain bool) {
 // lowest unverified height.
 func (p *Pruner) SetFloor(floor *Floor) {
 	p.floor = floor
+}
+
+// SetMinAttestations sets the minimum vote_count an attestation record must carry to advance the
+// retention cutoff when collections.Attestation is configured. Values at or below zero default to 1.
+func (p *Pruner) SetMinAttestations(n int) {
+	p.minAttestations = n
 }
 
 // Start begins the pruning loop in a background goroutine.
@@ -248,6 +257,75 @@ func (p *Pruner) resolveHeightPrunable(ctx context.Context) []chain.Collection {
 	return prunable
 }
 
+// pruneTarget is the retention cutoff computed for one prune cycle.
+type pruneTarget struct {
+	highest int64
+	target  int64
+	clamped bool
+	ok      bool
+}
+
+// resolveTarget computes this cycle's cutoff target from the highest attested (or stored) block
+// height, clamped by the max_blocks-th newest stored block and, in tokens mode, the verification
+// floor. ok is false when there is nothing to delete yet.
+func (p *Pruner) resolveTarget(ctx context.Context) (pruneTarget, error) {
+	highest, found, err := p.highestBlockHeight(ctx)
+	if err != nil {
+		return pruneTarget{}, err
+	}
+	if !found {
+		if p.collections.Attestation.Name != "" {
+			logger.Sugar.Infof("Prune cycle: skipped, this node holds no attested blocks with at least %d attestation(s) yet so there is no retention cutoff; nothing is deleted (chain: %s)",
+				max(p.minAttestations, 1), p.collections.Prefix)
+		} else {
+			logger.Sugar.Infof("Prune cycle: skipped, this node holds no blocks yet so there is no retention cutoff; nothing is deleted (chain: %s)", p.collections.Prefix)
+		}
+		return pruneTarget{}, nil
+	}
+	heightTarget := highest - p.cfg.MaxBlocks
+	if heightTarget <= 0 {
+		logger.Sugar.Infof("Prune cycle: nothing to delete yet, the highest block held (%d) is not above max_blocks (%d) (chain: %s)",
+			highest, p.cfg.MaxBlocks, p.collections.Prefix)
+		return pruneTarget{}, nil
+	}
+
+	nthHeight, found, err := p.nthBlockHeight(ctx)
+	if err != nil {
+		return pruneTarget{}, err
+	}
+	if !found {
+		logger.Sugar.Infof("Prune cycle: skipped, this node holds fewer than max_blocks (%d) blocks so there is no retention cutoff; nothing is deleted (chain: %s)",
+			p.cfg.MaxBlocks, p.collections.Prefix)
+		return pruneTarget{}, nil
+	}
+
+	nthTarget := nthHeight - 1
+	target := min(heightTarget, nthTarget)
+	clamped := nthTarget < heightTarget
+	if clamped {
+		logger.Sugar.Warnf("Prune cycle: clamping cutoff from %d to %d using the %d-th newest block (%d); highest height (%d) exceeds local block window (chain: %s)",
+			heightTarget, nthTarget, p.cfg.MaxBlocks, nthHeight, highest, p.collections.Prefix)
+	}
+	if target <= 0 {
+		logger.Sugar.Infof("Prune cycle: nothing to delete yet, the %d-th newest block (%d) is not above height 1 (chain: %s)",
+			p.cfg.MaxBlocks, nthHeight, p.collections.Prefix)
+		return pruneTarget{}, nil
+	}
+	if p.floor != nil {
+		// The last verified block stays: the verifier checks the next height's parent against it
+		// and reads it back on a restart. Before the verifier sets the floor, it is 0 and nothing is
+		// deleted.
+		floor := p.floor.Load()
+		lastVerified := floor - 1
+		target = min(target, lastVerified-1)
+		if target <= 0 {
+			logger.Sugar.Infof("Prune cycle: nothing to delete yet below the lowest unverified block (%d) (chain: %s)", floor, p.collections.Prefix)
+			return pruneTarget{}, nil
+		}
+	}
+	return pruneTarget{highest: highest, target: target, clamped: clamped, ok: true}, nil
+}
+
 // runPrune publishes this cycle's cutoff and then deletes up to max_docs_per_cycle documents at or
 // below it.
 func (p *Pruner) runPrune(ctx context.Context) error {
@@ -259,33 +337,11 @@ func (p *Pruner) runPrune(ctx context.Context) error {
 	}
 
 	now := p.now()
-	highest, found, err := p.highestBlockHeight(ctx)
-	if err != nil {
+	res, err := p.resolveTarget(ctx)
+	if err != nil || !res.ok {
 		return err
 	}
-	if !found {
-		logger.Sugar.Infof("Prune cycle: skipped, this node holds no blocks yet so there is no retention cutoff; nothing is deleted (chain: %s)", p.collections.Prefix)
-		return nil
-	}
-	target := highest - p.cfg.MaxBlocks
-	if target <= 0 {
-		logger.Sugar.Infof("Prune cycle: nothing to delete yet, the highest block held (%d) is not above max_blocks (%d) (chain: %s)",
-			highest, p.cfg.MaxBlocks, p.collections.Prefix)
-		return nil
-	}
-	if p.floor != nil {
-		// The last verified block stays: the verifier checks the next height's parent against it
-		// and reads it back on a restart. Before the verifier sets the floor, it is 0 and nothing is
-		// deleted.
-		floor := p.floor.Load()
-		lastVerified := floor - 1
-		target = min(target, lastVerified-1)
-		if target <= 0 {
-			logger.Sugar.Infof("Prune cycle: nothing to delete yet below the lowest unverified block (%d) (chain: %s)", floor, p.collections.Prefix)
-			return nil
-		}
-	}
-	p.cutoff.Raise(target)
+	p.cutoff.Raise(res.target)
 	cutoff := p.cutoff.Load()
 
 	if now.Sub(p.bottomPassAt) >= bottomPassInterval {
@@ -296,13 +352,13 @@ func (p *Pruner) runPrune(ctx context.Context) error {
 
 	start := time.Now()
 	fronts, reached := p.sweep(ctx, cutoff)
-	p.recordCycle(highest, cutoff, fronts, reached, time.Since(start))
+	p.recordCycle(res.highest, cutoff, res.clamped, fronts, reached, time.Since(start))
 	return nil
 }
 
 // recordCycle logs what a cycle deleted, per collection, and adds it to the metrics. It logs every
 // cycle, so a cycle that deleted nothing is distinguishable from a pruner that is not running.
-func (p *Pruner) recordCycle(highest, cutoff int64, fronts []*front, reached int64, took time.Duration) {
+func (p *Pruner) recordCycle(highest, cutoff int64, clamped bool, fronts []*front, reached int64, took time.Duration) {
 	var submitted, blocks int64
 	var perCollection []string
 	for _, f := range fronts {
@@ -320,8 +376,13 @@ func (p *Pruner) recordCycle(highest, cutoff int64, fronts []*front, reached int
 		deleted += " (" + strings.Join(perCollection, ", ") + ")"
 	}
 
-	logger.Sugar.Infof("Prune cycle: keeping blocks %d-%d (the newest %d heights); asked DefraDB to delete %s at or below block %d; took %v (chain: %s)",
-		cutoff+1, highest, highest-cutoff, deleted, cutoff, took.Round(time.Millisecond), p.collections.Prefix)
+	if clamped {
+		logger.Sugar.Infof("Prune cycle: keeping blocks from %d up (clamped by the %d-th newest block); asked DefraDB to delete %s at or below block %d; took %v (chain: %s)",
+			cutoff+1, p.cfg.MaxBlocks, deleted, cutoff, took.Round(time.Millisecond), p.collections.Prefix)
+	} else {
+		logger.Sugar.Infof("Prune cycle: keeping blocks %d-%d (the newest %d heights); asked DefraDB to delete %s at or below block %d; took %v (chain: %s)",
+			cutoff+1, highest, highest-cutoff, deleted, cutoff, took.Round(time.Millisecond), p.collections.Prefix)
+	}
 
 	if submitted >= p.cfg.MaxDocsPerCycle {
 		logger.Sugar.Warnf("Prune cycle reached the max_docs_per_cycle limit (%d) at block %d; the documents from block %d to %d are deleted in the next cycles (chain: %s)",
@@ -339,28 +400,49 @@ func (p *Pruner) recordCycle(highest, cutoff int64, fronts []*front, reached int
 	p.mu.Unlock()
 }
 
-// highestBlockHeight returns the height of the highest block held, or false when none is held.
+// highestBlockHeight returns the height used to compute the retention window: the highest attested
+// block with at least minAttestations votes when collections.Attestation is configured, or the
+// highest block held otherwise. The bool is false when no qualifying document exists.
 func (p *Pruner) highestBlockHeight(ctx context.Context) (int64, bool, error) {
-	block := p.collections.Block
-	// _geq: 0 leaves out blocks with no height.
+	if p.collections.Attestation.Name != "" {
+		extra := fmt.Sprintf(", vote_count: {_geq: %d}", max(p.minAttestations, 1))
+		return p.queryBlockHeight(ctx, p.collections.Attestation, extra, 0)
+	}
+	return p.queryBlockHeight(ctx, p.collections.Block, "", 0)
+}
+
+// nthBlockHeight returns the height of the max_blocks-th newest block held in collections.Block,
+// or false when fewer than max_blocks blocks exist.
+func (p *Pruner) nthBlockHeight(ctx context.Context) (int64, bool, error) {
+	return p.queryBlockHeight(ctx, p.collections.Block, "", max(p.cfg.MaxBlocks-1, 0))
+}
+
+// queryBlockHeight returns one height from col in descending height order, filtering out documents
+// without a non-negative height and applying any extraFilter and offset.
+func (p *Pruner) queryBlockHeight(ctx context.Context, col chain.Collection, extraFilter string, offset int64) (int64, bool, error) {
+	offsetArg := ""
+	if offset > 0 {
+		offsetArg = fmt.Sprintf(", offset: %d", offset)
+	}
+	// _geq: 0 leaves out documents with no height.
 	query := fmt.Sprintf(`query {
-		%s(filter: {%s: {_geq: 0}}, order: {%s: DESC}, limit: 1) {
+		%s(filter: {%s: {_geq: 0}%s}, order: {%s: DESC}, limit: 1%s) {
 			%s
 		}
-	}`, block.Name, block.HeightField, block.HeightField, block.HeightField)
+	}`, col.Name, col.HeightField, extraFilter, col.HeightField, offsetArg, col.HeightField)
 
 	result := p.defraNode.DB.ExecRequest(ctx, query)
 	if len(result.GQL.Errors) > 0 {
-		return 0, false, fmt.Errorf("query %s: %w", block.Name, result.GQL.Errors[0])
+		return 0, false, fmt.Errorf("query %s: %w", col.Name, result.GQL.Errors[0])
 	}
 
-	rows := documentRows(result.GQL.Data, block.Name)
+	rows := documentRows(result.GQL.Data, col.Name)
 	if len(rows) == 0 {
 		return 0, false, nil
 	}
-	height, ok := parseBlockNumber(rows[0][block.HeightField])
+	height, ok := parseBlockNumber(rows[0][col.HeightField])
 	if !ok {
-		return 0, false, fmt.Errorf("%s.%s: %w", block.Name, block.HeightField, errUnreadableRow)
+		return 0, false, fmt.Errorf("%s.%s: %w", col.Name, col.HeightField, errUnreadableRow)
 	}
 	return height, true, nil
 }

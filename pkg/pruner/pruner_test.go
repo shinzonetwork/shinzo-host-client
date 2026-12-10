@@ -177,12 +177,31 @@ func TestParseBlockNumber(t *testing.T) {
 }
 
 // A tokens-mode chain is pruned by its Header height, with Evidence, StateCapture, BlockAttestation
-// and VerifiedBlock as dependents.
+// and VerifiedBlock as dependents, and no AttestationRecord collection.
 func TestCollectionConfigForTokensMode(t *testing.T) {
 	c := chain.Tokens("Bsc__Mainnet")
 	require.Equal(t, CollectionConfig{
 		Prefix:     "Bsc__Mainnet",
 		Block:      c.Header,
 		Dependents: []chain.Collection{c.Evidence, c.StateCapture, c.BlockAttestation, c.VerifiedBlock},
+	}, CollectionConfigFor(c))
+}
+
+// A full-mode chain sets Attestation to AttestationRecord so pruning follows attested heights,
+// while still including AttestationRecord among its pruned dependents.
+func TestCollectionConfigForFullMode(t *testing.T) {
+	c := chain.EVM(chain.EthereumMainnet)
+	require.Equal(t, CollectionConfig{
+		Prefix:      chain.EthereumMainnet,
+		Block:       c.Block,
+		Attestation: c.AttestationRecord,
+		Dependents: []chain.Collection{
+			c.AccessListEntry,
+			c.Log,
+			c.Transaction,
+			c.BlockSignature,
+			c.AttestationRecord,
+			c.SnapshotSignature,
+		},
 	}, CollectionConfigFor(c))
 }

@@ -7,11 +7,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/shinzonetwork/shinzo-host-client/pkg/attestation"
 	"github.com/shinzonetwork/shinzo-host-client/pkg/chain"
+	"github.com/shinzonetwork/shinzo-host-client/pkg/logger"
 	"github.com/sourcenetwork/defradb/client"
 	"github.com/sourcenetwork/defradb/client/options"
 	"github.com/sourcenetwork/defradb/node"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 // The height fields come from the Ethereum chain table; heightTestSchema declares the same fields.
@@ -56,7 +61,11 @@ type Ethereum__Mainnet__AccessListEntry {
 	address: String
 }
 type Ethereum__Mainnet__AttestationRecord {
-	attested_doc: String
+	attested_doc: String @index
+	source_doc: [String]
+	CIDs: [String]
+	doc_type: String @index
+	vote_count: Int @crdt(type: pcounter)
 	blockNumber: Int @index
 }
 `
@@ -507,4 +516,233 @@ func TestPruneKeepsTheLastVerifiedBlock(t *testing.T) {
 			require.Equal(t, heights(tc.wantCutoff+1, 20), blockNumbers(t, n, blockCollection, blockHeightField))
 		})
 	}
+}
+
+// observeLogs captures zap logs emitted during a test and restores logger.Sugar on cleanup.
+func observeLogs(t *testing.T, level zapcore.Level) *observer.ObservedLogs {
+	t.Helper()
+	core, logs := observer.New(level)
+	prev := logger.Sugar
+	logger.Sugar = zap.New(core).Sugar()
+	t.Cleanup(func() { logger.Sugar = prev })
+	return logs
+}
+
+// newAttestedTestPruner starts a test pruner configured with AttestationRecord as its Layer 1
+// attested-height source, matching full-mode production configuration.
+func newAttestedTestPruner(t *testing.T, cfg *Config, minAttestations int) (*Pruner, *node.Node) {
+	t.Helper()
+	p, n := newHeightTestPruner(t, cfg)
+	p.collections.Prefix = chain.EthereumMainnet
+	p.collections.Attestation = chain.Collection{Name: attRecCollection, HeightField: dependentHeightField}
+	p.SetMinAttestations(minAttestations)
+	return p, n
+}
+
+// postAttestation writes votes distinct indexer attestations for blockNum through
+// attestation.PostAttestationRecord so the pcounter CRDT vote_count is exercised end-to-end.
+func postAttestation(t *testing.T, n *node.Node, blockNum int64, votes int) {
+	t.Helper()
+	ctx := context.Background()
+	for v := range votes {
+		bn := blockNum
+		_, err := attestation.PostAttestationRecord(ctx, n, attRecCollection, &attestation.Record{
+			AttestedDocID: fmt.Sprintf("block:%d:root", blockNum),
+			SourceDocIDs:  []string{fmt.Sprintf("indexer-%d", v+1)},
+			CIDs:          []string{fmt.Sprintf("cid-%d", blockNum)},
+			DocType:       "Block",
+			VoteCount:     1,
+			BlockNumber:   &bn,
+		})
+		require.NoError(t, err)
+	}
+}
+
+// Layer 1: unattested forged Block documents — even more than max_blocks of them — are ignored
+// when Attestation is configured, so the cutoff follows only attested heights.
+func TestPruneIgnoresUnattestedForgedBlocks(t *testing.T) {
+	const forgedBase = 888_777_666
+	p, n := newAttestedTestPruner(t, &Config{Enabled: true, MaxBlocks: 5}, 1)
+	seedHeightBlocks(t, n, 1, 20)
+	for i := int64(1); i <= 20; i++ {
+		postAttestation(t, n, i, 1)
+	}
+	var forged []int64
+	for i := range 10 {
+		h := int64(forgedBase + i)
+		addHeightDoc(t, n, blockCollection, map[string]any{blockHeightField: int(h), "hash": "0xtesthash"})
+		forged = append(forged, h)
+	}
+
+	logs := observeLogs(t, zapcore.InfoLevel)
+	require.NoError(t, p.runPrune(context.Background()))
+
+	require.Equal(t, int64(15), p.cutoff.Load())
+	require.Equal(t, append(heights(16, 20), forged...), blockNumbers(t, n, blockCollection, blockHeightField))
+	require.Equal(t, heights(16, 20), blockNumbers(t, n, logCollection, dependentHeightField))
+	require.Empty(t, logs.FilterLevelExact(zapcore.WarnLevel).All())
+}
+
+// Layer 1: attestation records whose pcounter vote_count is below minAttestations are ignored, and
+// raising vote_count to minAttestations advances the cutoff on the next cycle.
+func TestPruneRequiresMinAttestationsVoteCount(t *testing.T) {
+	const forgedHeight = 888_777_666
+	p, n := newAttestedTestPruner(t, &Config{Enabled: true, MaxBlocks: 5}, 2)
+	seedHeightBlocks(t, n, 1, 20)
+	addHeightDoc(t, n, blockCollection, map[string]any{blockHeightField: forgedHeight, "hash": "0xtesthash"})
+
+	for i := int64(1); i <= 18; i++ {
+		postAttestation(t, n, i, 2)
+	}
+	// Blocks 19, 20 and the forged block only have 1 vote (< 2), so they must not advance cutoff.
+	postAttestation(t, n, 19, 1)
+	postAttestation(t, n, 20, 1)
+	postAttestation(t, n, forgedHeight, 1)
+
+	require.NoError(t, p.runPrune(context.Background()))
+	require.Equal(t, int64(13), p.cutoff.Load())
+	require.Equal(t, append(heights(14, 20), forgedHeight), blockNumbers(t, n, blockCollection, blockHeightField))
+
+	// A second vote on block 20 increments the pcounter CRDT from 1 to 2 and advances the cutoff.
+	bn := int64(20)
+	created, err := attestation.PostAttestationRecord(context.Background(), n, attRecCollection, &attestation.Record{
+		AttestedDocID: "block:20:root",
+		SourceDocIDs:  []string{"indexer-2"},
+		CIDs:          []string{"cid-20"},
+		DocType:       "Block",
+		VoteCount:     1,
+		BlockNumber:   &bn,
+	})
+	require.NoError(t, err)
+	require.False(t, created)
+
+	require.NoError(t, p.runPrune(context.Background()))
+	require.Equal(t, int64(15), p.cutoff.Load())
+	require.Equal(t, append(heights(16, 20), forgedHeight), blockNumbers(t, n, blockCollection, blockHeightField))
+}
+
+// Layer 1: without any qualifying AttestationRecord, the cycle skips cleanly without setting a
+// cutoff or deleting anything, even when blocks (or forged blocks) are stored.
+func TestPruneSkipsCycleWithoutQualifyingAttestations(t *testing.T) {
+	for _, minAttest := range []int{0, 1, 2} {
+		t.Run(fmt.Sprintf("minAttestations=%d", minAttest), func(t *testing.T) {
+			p, n := newAttestedTestPruner(t, &Config{Enabled: true, MaxBlocks: 5}, minAttest)
+			seedHeightBlocks(t, n, 1, 20)
+			addHeightDoc(t, n, blockCollection, map[string]any{blockHeightField: 888_777_666, "hash": "0xtesthash"})
+			if minAttest > 1 {
+				postAttestation(t, n, 20, 1)
+			}
+
+			require.NoError(t, p.runPrune(context.Background()))
+
+			require.Zero(t, p.cutoff.Load())
+			require.Len(t, blockNumbers(t, n, blockCollection, blockHeightField), 21)
+			require.Len(t, blockNumbers(t, n, logCollection, dependentHeightField), 20)
+		})
+	}
+}
+
+// Layer 1 + Layer 2 combined: even when a forged high Block is accompanied by forged
+// AttestationRecord(s) meeting minAttestations, nthBlockHeight clamps the cutoff to the real local
+// block window, preserves real blocks, emits a warning, and avoids reporting the forged range.
+func TestPruneClampsForgedAttestedBlocksWithNthBlockHeight(t *testing.T) {
+	t.Run("single forged attested block", func(t *testing.T) {
+		const forgedHeight = 888_777_666
+		p, n := newAttestedTestPruner(t, &Config{Enabled: true, MaxBlocks: 5}, 1)
+		seedHeightBlocks(t, n, 1, 20)
+		for i := int64(1); i <= 20; i++ {
+			postAttestation(t, n, i, 1)
+		}
+		addHeightDoc(t, n, blockCollection, map[string]any{blockHeightField: forgedHeight, "hash": "0xtesthash"})
+		postAttestation(t, n, forgedHeight, 3)
+
+		logs := observeLogs(t, zapcore.InfoLevel)
+		require.NoError(t, p.runPrune(context.Background()))
+
+		// 5th newest block among [888777666, 20, 19, 18, 17, ...] is 17 -> cutoff clamped to 16.
+		require.Equal(t, int64(16), p.cutoff.Load())
+		require.Equal(t, append(heights(17, 20), forgedHeight), blockNumbers(t, n, blockCollection, blockHeightField))
+		require.Equal(t, heights(17, 20), blockNumbers(t, n, logCollection, dependentHeightField))
+
+		warns := logs.FilterLevelExact(zapcore.WarnLevel).All()
+		require.Len(t, warns, 1)
+		require.Contains(t, warns[0].Message, "clamping cutoff")
+		require.Contains(t, warns[0].Message, fmt.Sprintf("%d", forgedHeight))
+
+		// recordCycle must not report the forged height as the kept upper bound.
+		for _, entry := range logs.FilterLevelExact(zapcore.InfoLevel).All() {
+			require.NotContains(t, entry.Message, fmt.Sprintf("%d", forgedHeight))
+		}
+	})
+
+	t.Run("multiple forged attested blocks below max_blocks", func(t *testing.T) {
+		const forgedBase = 888_777_666
+		p, n := newAttestedTestPruner(t, &Config{Enabled: true, MaxBlocks: 5}, 1)
+		seedHeightBlocks(t, n, 1, 20)
+		for i := int64(1); i <= 20; i++ {
+			postAttestation(t, n, i, 1)
+		}
+		var forged []int64
+		for i := range 3 {
+			h := int64(forgedBase + i)
+			addHeightDoc(t, n, blockCollection, map[string]any{blockHeightField: int(h), "hash": "0xtesthash"})
+			postAttestation(t, n, h, 2)
+			forged = append(forged, h)
+		}
+
+		require.NoError(t, p.runPrune(context.Background()))
+
+		// 5th newest block among [f+2, f+1, f, 20, 19, ...] is 19 -> cutoff clamped to 18.
+		require.Equal(t, int64(18), p.cutoff.Load())
+		require.Equal(t, append(heights(19, 20), forged...), blockNumbers(t, n, blockCollection, blockHeightField))
+		require.Equal(t, heights(19, 20), blockNumbers(t, n, logCollection, dependentHeightField))
+	})
+}
+
+// Layer 2 standalone (no Attestation configured, e.g. tokens-mode chains): nthBlockHeight clamps a
+// forged future height and skips pruning whenever fewer than max_blocks blocks exist.
+func TestPruneLayer2StandaloneClampsForgedHeightAndSmallStores(t *testing.T) {
+	t.Run("clamps forged future block without attestation collection", func(t *testing.T) {
+		const forgedHeight = 888_777_666
+		p, n := newHeightTestPruner(t, &Config{Enabled: true, MaxBlocks: 5})
+		seedHeightBlocks(t, n, 1, 20)
+		addHeightDoc(t, n, blockCollection, map[string]any{blockHeightField: forgedHeight, "hash": "0xtesthash"})
+
+		logs := observeLogs(t, zapcore.InfoLevel)
+		require.NoError(t, p.runPrune(context.Background()))
+
+		require.Equal(t, int64(16), p.cutoff.Load())
+		require.Equal(t, append(heights(17, 20), forgedHeight), blockNumbers(t, n, blockCollection, blockHeightField))
+		require.Equal(t, heights(17, 20), blockNumbers(t, n, logCollection, dependentHeightField))
+		require.Len(t, logs.FilterLevelExact(zapcore.WarnLevel).All(), 1)
+		for _, entry := range logs.FilterLevelExact(zapcore.InfoLevel).All() {
+			require.NotContains(t, entry.Message, fmt.Sprintf("%d", forgedHeight))
+		}
+	})
+
+	t.Run("fewer than max_blocks blocks stored deletes nothing", func(t *testing.T) {
+		const forgedHeight = 888_777_666
+		p, n := newHeightTestPruner(t, &Config{Enabled: true, MaxBlocks: 5})
+		seedHeightBlocks(t, n, 1, 3)
+		addHeightDoc(t, n, blockCollection, map[string]any{blockHeightField: forgedHeight, "hash": "0xtesthash"})
+
+		require.NoError(t, p.runPrune(context.Background()))
+
+		require.Zero(t, p.cutoff.Load())
+		require.Equal(t, []int64{1, 2, 3, forgedHeight}, blockNumbers(t, n, blockCollection, blockHeightField))
+		require.Equal(t, heights(1, 3), blockNumbers(t, n, logCollection, dependentHeightField))
+	})
+
+	t.Run("nth newest block at height zero yields no positive cutoff", func(t *testing.T) {
+		const forgedHeight = 888_777_666
+		p, n := newHeightTestPruner(t, &Config{Enabled: true, MaxBlocks: 5})
+		seedHeightBlocks(t, n, 0, 3)
+		addHeightDoc(t, n, blockCollection, map[string]any{blockHeightField: forgedHeight, "hash": "0xtesthash"})
+
+		require.NoError(t, p.runPrune(context.Background()))
+
+		require.Zero(t, p.cutoff.Load())
+		require.Equal(t, []int64{0, 1, 2, 3, forgedHeight}, blockNumbers(t, n, blockCollection, blockHeightField))
+		require.Equal(t, heights(0, 3), blockNumbers(t, n, logCollection, dependentHeightField))
+	})
 }
