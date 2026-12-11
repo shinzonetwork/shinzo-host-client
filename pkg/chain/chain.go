@@ -2,6 +2,8 @@
 // their data is stored in.
 package chain
 
+import "strings"
+
 // EthereumMainnet is the collection prefix of Ethereum mainnet.
 const EthereumMainnet = "Ethereum__Mainnet"
 
@@ -28,6 +30,7 @@ type Collections struct {
 	Transaction       Collection
 	Log               Collection
 	AccessListEntry   Collection
+	InternalTransfer  Collection // A Tron chain has it in place of AccessListEntry
 	BlockSignature    Collection
 	SnapshotSignature Collection
 	AttestationRecord Collection
@@ -57,6 +60,22 @@ func EVM(prefix string) Collections {
 	}
 }
 
+// Tron returns the collections of a full-mode Tron chain whose generators write under prefix: the
+// EVM tables with InternalTransfer in place of AccessListEntry, each named "<prefix>__<table>".
+func Tron(prefix string) Collections {
+	name := func(table string) string { return prefix + "__" + table }
+	return Collections{
+		Prefix:            prefix,
+		Block:             Collection{Name: name("Block"), HeightField: blockHeightField},
+		Transaction:       Collection{Name: name("Transaction"), HeightField: dependentHeightField},
+		Log:               Collection{Name: name("Log"), HeightField: dependentHeightField},
+		InternalTransfer:  Collection{Name: name("InternalTransfer"), HeightField: dependentHeightField},
+		BlockSignature:    Collection{Name: name("BlockSignature"), HeightField: dependentHeightField},
+		SnapshotSignature: Collection{Name: name("SnapshotSignature"), HeightField: snapshotHeightField},
+		AttestationRecord: Collection{Name: name("AttestationRecord"), HeightField: dependentHeightField},
+	}
+}
+
 // Tokens returns the collections of a tokens-mode chain whose generators write under prefix:
 // Header, Evidence, StateCapture and BlockAttestation, and the host's VerifiedBlock, each named
 // "<prefix>__<table>".
@@ -72,10 +91,14 @@ func Tokens(prefix string) Collections {
 	}
 }
 
-// Collections returns the collections of the chain c configures.
+// Collections returns the collections of the chain c configures. A full-mode chain with a tron caip2
+// has the Tron tables, and any other full-mode chain the EVM ones.
 func (c Config) Collections() Collections {
 	if c.Mode == ModeTokens {
 		return Tokens(c.Prefix)
+	}
+	if strings.HasPrefix(c.CAIP2, "tron:") {
+		return Tron(c.Prefix)
 	}
 	return EVM(c.Prefix)
 }
@@ -85,11 +108,19 @@ func (c Collections) TokensMode() bool {
 	return c.Header.Name != ""
 }
 
+// Tron reports whether these are a full-mode Tron chain's collections.
+func (c Collections) Tron() bool {
+	return c.InternalTransfer.Name != ""
+}
+
 // Generated returns the collections a chain's generators write: all but AttestationRecord in full
 // mode and VerifiedBlock in tokens mode, which the host writes.
 func (c Collections) Generated() []Collection {
 	if c.TokensMode() {
 		return []Collection{c.Header, c.Evidence, c.StateCapture, c.BlockAttestation}
+	}
+	if c.Tron() {
+		return []Collection{c.Block, c.Transaction, c.Log, c.InternalTransfer, c.BlockSignature, c.SnapshotSignature}
 	}
 	return []Collection{c.Block, c.Transaction, c.Log, c.AccessListEntry, c.BlockSignature, c.SnapshotSignature}
 }
@@ -100,6 +131,9 @@ func (c Collections) Generated() []Collection {
 func (c Collections) Subscribed() []string {
 	if c.TokensMode() {
 		return []string{c.Header.Name, c.Evidence.Name, c.StateCapture.Name, c.BlockAttestation.Name}
+	}
+	if c.Tron() {
+		return []string{c.Block.Name, c.Transaction.Name, c.InternalTransfer.Name, c.Log.Name, c.BlockSignature.Name}
 	}
 	return []string{c.Block.Name, c.Transaction.Name, c.AccessListEntry.Name, c.Log.Name, c.BlockSignature.Name}
 }

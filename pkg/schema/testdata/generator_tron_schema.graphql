@@ -1,0 +1,96 @@
+type Tron__Mainnet__Block {
+    hash: String
+    number: Int @index
+    timestamp: Int
+    parentHash: String
+    witnessAddress: String
+    version: Int
+    txTrieRoot: String
+    witnessSignature: String
+    transactionCount: Int
+    # Relationships
+    transactions: [Tron__Mainnet__Transaction] @relation(name: "block_transactions")
+}
+
+# BlockSignature covers all documents in a block (txs, logs, internal
+# transfers, and the block itself). Created in the same transaction as the
+# block data, arrives via P2P together.
+type Tron__Mainnet__BlockSignature {
+    blockNumber: Int @index
+    blockHash: String
+    merkleRoot: String
+    cidCount: Int
+    cids: [String]
+    signatureType: String
+    signatureIdentity: String
+    signatureValue: String
+    createdAt: String
+}
+
+# SnapshotSignature seals a snapshot file with a Merkle root over per-block
+# block signature Merkle roots. Used for cross-generator attestation and
+# snapshot exchange.
+type Tron__Mainnet__SnapshotSignature {
+    startBlock: Int
+    endBlock: Int
+    merkleRoot: String
+    blockCount: Int
+    signatureType: String
+    signatureIdentity: String
+    signatureValue: String
+    snapshotFile: String
+    createdAt: String
+    blockSigMerkleRoots: [String]
+}
+
+type Tron__Mainnet__Transaction {
+    hash: String
+    blockHash: String
+    blockNumber: Int @index
+    type: String
+    from: String
+    to: String
+    amount: Int
+    fee: Int
+    rawData: String
+    ret: String
+    energyUsage: Int
+    # Relationships
+    block: Tron__Mainnet__Block @relation(name: "block_transactions")
+    logs: [Tron__Mainnet__Log] @relation(name: "transaction_logs")
+    internalTransfers: [Tron__Mainnet__InternalTransfer] @relation(name: "transaction_internalTransfers")
+}
+
+type Tron__Mainnet__Log {
+    address: String
+    topics: [String]
+    data: String
+    transactionHash: String
+    blockHash: String
+    blockNumber: Int @index
+    transactionIndex: Int
+    # logIndex is a synthetic ordinal within the parent transaction: repeated
+    # identical events are distinct documents only because of it, so
+    # content-addressed docIDs never collide.
+    logIndex: Int
+    # Relationships
+    block: Tron__Mainnet__Block @relation(name: "block_logs")
+    transaction: Tron__Mainnet__Transaction @relation(name: "transaction_logs")
+}
+
+type Tron__Mainnet__InternalTransfer {
+    from: String
+    to: String
+    amount: Int
+    tokenId: String
+    rejected: Boolean
+    transactionHash: String
+    blockNumber: Int @index
+    # transferIndex is a synthetic ordinal within the parent transaction:
+    # repeated identical internal transfers are distinct documents only
+    # because of it, so content-addressed docIDs never collide.
+    transferIndex: Int
+    # Relationships
+    block: Tron__Mainnet__Block @relation(name: "block_internalTransfers")
+    transaction: Tron__Mainnet__Transaction @relation(name: "transaction_internalTransfers")
+}
