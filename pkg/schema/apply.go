@@ -10,8 +10,8 @@ import (
 	"slices"
 	"strings"
 
+	node "github.com/sourcenetwork/defradb-go-sdk"
 	"github.com/sourcenetwork/defradb/client"
-	"github.com/sourcenetwork/defradb/node"
 
 	"github.com/shinzonetwork/shinzo-host-client/pkg/chain"
 	"github.com/shinzonetwork/shinzo-host-client/pkg/logger"

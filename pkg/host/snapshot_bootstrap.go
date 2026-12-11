@@ -13,7 +13,7 @@ import (
 	"github.com/shinzonetwork/shinzo-host-client/pkg/constants"
 	"github.com/shinzonetwork/shinzo-host-client/pkg/logger"
 	"github.com/shinzonetwork/shinzo-host-client/pkg/snapshot"
-	"github.com/sourcenetwork/defradb/node"
+	node "github.com/sourcenetwork/defradb-go-sdk"
 
 	hostConfig "github.com/shinzonetwork/shinzo-host-client/config"
 )

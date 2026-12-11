@@ -8,9 +8,9 @@ import (
 	"time"
 
 	"github.com/shinzonetwork/shinzo-host-client/pkg/chain"
+	node "github.com/sourcenetwork/defradb-go-sdk"
 	"github.com/sourcenetwork/defradb/client"
 	"github.com/sourcenetwork/defradb/client/options"
-	"github.com/sourcenetwork/defradb/node"
 	"github.com/stretchr/testify/require"
 )
 

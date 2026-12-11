@@ -14,12 +14,12 @@ import (
 	libp2pcrypto "github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/shinzonetwork/shinzo-host-client/pkg/defracontext"
 	"github.com/shinzonetwork/shinzo-host-client/pkg/logger"
+	node "github.com/sourcenetwork/defradb-go-sdk"
 	"github.com/sourcenetwork/defradb/acp/identity"
 	"github.com/sourcenetwork/defradb/client"
 	"github.com/sourcenetwork/defradb/client/options"
 	"github.com/sourcenetwork/defradb/crypto"
 	"github.com/sourcenetwork/defradb/keyring"
-	"github.com/sourcenetwork/defradb/node"
 )
 
 // DefaultConfig provides the default configuration used when no config is supplied.
@@ -271,50 +271,27 @@ func CreateLibP2PKeyFromIdentity(nodeIdentity identity.Identity) (libp2pcrypto.P
 	return libp2pPrivKey, nil
 }
 
-// applyP2PResourceLimits gives libp2p an explicit resource-manager budget instead of
-// letting it autoscale. Autoscaling reads the memory the process can see, which inside
-// a container is the host machine's, not the cgroup's, so a node can be granted limits
-// it cannot honour and ends up resetting streams with StreamResourceLimitExceeded.
-//
-// Each limit is resolved here rather than on the config, so any caller that builds node
-// options gets explicit limits instead of silently falling back to the autoscaling this
-// exists to replace.
-func applyP2PResourceLimits(nb *options.NodeOptionsBuilder, p2pCfg DefraP2PConfig) {
-	memoryMiB := p2pCfg.ResourceMemoryMiB
-	if memoryMiB <= 0 {
-		memoryMiB = DefaultResourceMemoryMiB
-	}
-
-	fileDescriptors := p2pCfg.ResourceFileDescriptors
-	if fileDescriptors <= 0 {
-		fileDescriptors = DefaultResourceFileDescriptors
-	}
-
-	maxStreamsPerPeer := p2pCfg.MaxStreamsPerPeer
-	if maxStreamsPerPeer <= 0 {
-		maxStreamsPerPeer = DefaultMaxStreamsPerPeer
-	}
-
-	nb.P2P().
-		SetResourceMemoryMiB(memoryMiB).
-		SetResourceFileDescriptors(fileDescriptors).
-		SetMaxStreamsPerPeer(maxStreamsPerPeer)
-
+// logUnenforcedP2PLimits notes that the libp2p resource limits in the config do nothing under pinc,
+// so they are not silently assumed to hold.
+func logUnenforcedP2PLimits(p2pCfg DefraP2PConfig) {
 	logger.Sugar.Infof(
-		"P2P resource limits configured: %dMiB memory, %d file descriptors, %d streams per peer",
-		memoryMiB, fileDescriptors, maxStreamsPerPeer,
+		"P2P resource limits (%dMiB memory, %d file descriptors, %d streams per peer) are not enforced under pinc",
+		p2pCfg.ResourceMemoryMiB, p2pCfg.ResourceFileDescriptors, p2pCfg.MaxStreamsPerPeer,
 	)
 }
 
 // StartDefraInstance initializes and starts a DefraDB node instance with the provided configuration.
 // resolveCollections, if not nil, receives the stored collections after the node starts and again
-// after the schema is applied, so the replication filter and retention rule know the collection IDs
+// after the schema is applied, so the replication filter and retention rule know the collections
 // before any peer is dialled.
-func StartDefraInstance(cfg *Config, schemaApplier SchemaApplier, nodeOpts []options.Enumerable[options.NodeOptions], replicationFilter client.ReplicationFilter, retentionRule client.RetentionRule, resolveCollections func([]client.Collection)) (*node.Node, *NetworkHandler, error) { //nolint:funlen //TODO fix length
+func StartDefraInstance(cfg *Config, schemaApplier SchemaApplier, nodeOpts []options.Enumerable[options.NodeOptions], filter node.ReplicationFilter, retentionRule RetentionRule, resolveCollections func([]client.Collection)) (*node.Node, *NetworkHandler, error) { //nolint:funlen //TODO fix length
 	ctx := context.Background()
 
 	if cfg == nil {
 		return nil, nil, ErrEmptyConfig
+	}
+	if err := refuseGoStore(cfg.DefraDB.Store.Path); err != nil {
+		return nil, nil, err
 	}
 	cfg.DefraDB.P2P.BootstrapPeers = append(cfg.DefraDB.P2P.BootstrapPeers, requiredPeers...)
 	if len(cfg.DefraDB.P2P.ListenAddr) == 0 {
@@ -369,6 +346,8 @@ func StartDefraInstance(cfg *Config, schemaApplier SchemaApplier, nodeOpts []opt
 	nb.Store().SetPath(cfg.DefraDB.Store.Path)
 	nb.HTTP().SetAddress(defraURL)
 	nb.DB().SetNodeIdentity(nodeIdentity)
+	// Go defra signs with the node identity by default; unsigned blocks keep doc IDs the same on every node.
+	nb.DB().SetEnableSigning(false)
 
 	// Badger tuning knobs (BlockCacheMB, MemTableMB, IndexCacheMB, NumCompactors,
 	// NumLevelZeroTables, NumLevelZeroTablesStall) were removed from NodeStoreOptions
@@ -377,7 +356,6 @@ func StartDefraInstance(cfg *Config, schemaApplier SchemaApplier, nodeOpts []opt
 	if vlogSizeMB <= 0 {
 		vlogSizeMB = 64
 	}
-	nb.Store().SetBadgerFileSize(vlogSizeMB << BadgerFileSize)
 	logger.Sugar.Infof("Badger value log file size: %dMB", vlogSizeMB)
 
 	// Add P2P configuration options
@@ -391,7 +369,7 @@ func StartDefraInstance(cfg *Config, schemaApplier SchemaApplier, nodeOpts []opt
 		logger.Sugar.Info("P2P Private Key configured for consistent peer ID")
 	}
 
-	applyP2PResourceLimits(nb, cfg.DefraDB.P2P)
+	logUnenforcedP2PLimits(cfg.DefraDB.P2P)
 
 	// Collect all options: builder + badger extras + user-provided options
 	allOpts := []options.Enumerable[options.NodeOptions]{nb}
@@ -402,12 +380,9 @@ func StartDefraInstance(cfg *Config, schemaApplier SchemaApplier, nodeOpts []opt
 		return nil, nil, fmt.Errorf("failed to create defra node: %w ", err)
 	}
 
-	if replicationFilter != nil {
-		defraNode.ReplicationFilter = replicationFilter
-	}
-	if retentionRule != nil {
-		defraNode.RetentionRule = retentionRule
-	}
+	defraNode.ReplicationFilter = replicationFilter(filter, retentionRule)
+	defraNode.StoreFileSize = vlogSizeMB << BadgerFileSize
+	defraNode.PincHubs = cfg.DefraDB.P2P.PincHubs
 
 	err = defraNode.Start(ctx)
 	if err != nil {
@@ -569,6 +544,9 @@ func (c *Client) Start(ctx context.Context) error { // nolint:funlen
 	if c.node != nil {
 		return ErrClientStarted
 	}
+	if err := refuseGoStore(c.config.DefraDB.Store.Path); err != nil {
+		return err
+	}
 
 	// Use the same core logic as StartDefraInstance but without schema
 	c.config.DefraDB.P2P.BootstrapPeers = append(c.config.DefraDB.P2P.BootstrapPeers, requiredPeers...)
@@ -624,16 +602,15 @@ func (c *Client) Start(ctx context.Context) error { // nolint:funlen
 	nb.Store().SetPath(c.config.DefraDB.Store.Path)
 	nb.HTTP().SetAddress(defraURL)
 	nb.DB().SetNodeIdentity(nodeIdentity)
+	// Go defra signs with the node identity by default; unsigned blocks keep doc IDs the same on every node.
+	nb.DB().SetEnableSigning(false)
 
 	// Badger tuning knobs (BlockCacheMB, MemTableMB, IndexCacheMB, NumCompactors,
 	// NumLevelZeroTables, NumLevelZeroTablesStall) were removed from NodeStoreOptions
 	// in defradb v1.0.0-rc1. Any corresponding config fields are intentionally ignored.
-	{
-		vlogSizeMB := c.config.DefraDB.Store.ValueLogFileSizeMB
-		if vlogSizeMB <= 0 {
-			vlogSizeMB = 64
-		}
-		nb.Store().SetBadgerFileSize(vlogSizeMB << BadgerFileSize)
+	vlogSizeMB := c.config.DefraDB.Store.ValueLogFileSizeMB
+	if vlogSizeMB <= 0 {
+		vlogSizeMB = 64
 	}
 
 	if len(listenAddress) > 0 {
@@ -646,7 +623,7 @@ func (c *Client) Start(ctx context.Context) error { // nolint:funlen
 		logger.Sugar.Info("P2P Private Key configured for consistent peer ID")
 	}
 
-	applyP2PResourceLimits(nb, c.config.DefraDB.P2P)
+	logUnenforcedP2PLimits(c.config.DefraDB.P2P)
 
 	// Collect all options
 	allOpts := []options.Enumerable[options.NodeOptions]{nb}
@@ -655,6 +632,8 @@ func (c *Client) Start(ctx context.Context) error { // nolint:funlen
 	if err != nil {
 		return fmt.Errorf("failed to create defra node: %w", err)
 	}
+	c.node.StoreFileSize = vlogSizeMB << BadgerFileSize
+	c.node.PincHubs = c.config.DefraDB.P2P.PincHubs
 
 	err = c.node.Start(ctx)
 	if err != nil {

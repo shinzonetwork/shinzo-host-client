@@ -22,6 +22,7 @@ defradb:
   p2p:
     enabled: true
     bootstrap_peers: ["peer1", "peer2"]
+    pinc_hubs: ["hub1"]
     listen_addr: "/ip4/0.0.0.0/tcp/9171"
   store:
     path: "/tmp/defra"
@@ -406,10 +407,10 @@ func TestLoadConfig_Chains(t *testing.T) {
 		{desc: "no chains key", yaml: "pruner:\n  max_blocks: 1000\n", want: ethereum},
 		{
 			desc: "Ethereum with generators",
-			yaml: "chains:\n  - prefix: Ethereum__Mainnet\n    generators:\n      - url: http://10.0.0.5:8080\n        peer: /ip4/10.0.0.5/tcp/9171\n      - url: http://10.0.0.6:8080\n",
+			yaml: "chains:\n  - prefix: Ethereum__Mainnet\n    generators:\n      - url: http://10.0.0.5:8080\n        peer: abababababababababababababababababababababababababababababababab@10.0.0.5:9171\n      - url: http://10.0.0.6:8080\n",
 			want: []chain.Config{{
 				Prefix:     chain.EthereumMainnet,
-				Generators: []chain.Generator{{URL: "http://10.0.0.5:8080", Peer: "/ip4/10.0.0.5/tcp/9171"}, {URL: "http://10.0.0.6:8080"}},
+				Generators: []chain.Generator{{URL: "http://10.0.0.5:8080", Peer: "abababababababababababababababababababababababababababababababab@10.0.0.5:9171"}, {URL: "http://10.0.0.6:8080"}},
 			}},
 		},
 		{

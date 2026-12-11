@@ -24,9 +24,9 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/rlp"
+	node "github.com/sourcenetwork/defradb-go-sdk"
 	"github.com/sourcenetwork/defradb/client"
 	"github.com/sourcenetwork/defradb/client/options"
-	"github.com/sourcenetwork/defradb/node"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
@@ -749,7 +749,12 @@ func connect(ctx context.Context, t *testing.T, host, generator *node.Node) {
 	t.Helper()
 	addresses, err := generator.DB.PeerInfo(ctx)
 	require.NoError(t, err)
-	require.NoError(t, host.DB.Connect(ctx, addresses))
+	require.NotEmpty(t, generator.PeerID())
+	peers := make([]string, 0, len(addresses))
+	for _, address := range addresses {
+		peers = append(peers, generator.PeerID()+"@"+address)
+	}
+	require.NoError(t, host.DB.Connect(ctx, peers))
 	headerID := documentIDs(ctx, t, generator, tokens.Header, 10)[0]
 	require.Eventually(t, func() bool {
 		syncCtx, cancel := context.WithTimeout(ctx, time.Second)

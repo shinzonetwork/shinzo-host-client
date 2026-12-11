@@ -67,9 +67,10 @@ type DefraDBP2PConfig struct {
 	// Explicit libp2p resource-manager limits. Left unset, the defradb package
 	// substitutes its own defaults rather than letting libp2p autoscale, which
 	// sizes itself from host memory and ignores the container's cgroup limit.
-	ResourceMemoryMiB       int `yaml:"resource_memory_mib"`       // Memory budget for the resource manager, in MiB
-	ResourceFileDescriptors int `yaml:"resource_file_descriptors"` // File descriptor budget for the resource manager
-	MaxStreamsPerPeer       int `yaml:"max_streams_per_peer"`      // Concurrent streams a single peer may open in each direction
+	ResourceMemoryMiB       int      `yaml:"resource_memory_mib"`       // Memory budget for the resource manager, in MiB
+	ResourceFileDescriptors int      `yaml:"resource_file_descriptors"` // File descriptor budget for the resource manager
+	MaxStreamsPerPeer       int      `yaml:"max_streams_per_peer"`      // Concurrent streams a single peer may open in each direction
+	PincHubs                []string `yaml:"pinc_hubs"`                 // pinc relay hubs, each `<hexid>@<ip:port>`
 }
 
 // DefraDBStoreConfig represents store configuration for DefraDB.
@@ -246,6 +247,10 @@ func LoadConfig(path string) (*Config, error) {
 		cfg.DefraDB.P2P.BootstrapPeers = strings.Split(v, ",")
 	}
 
+	if v := os.Getenv("DEFRADB_P2P_PINC_HUBS"); v != "" {
+		cfg.DefraDB.P2P.PincHubs = strings.Split(v, ",")
+	}
+
 	// libp2p resource-manager limits. These use the same DEFRADB_P2P_* names the generator
 	// reads, so a deployment sets one variable per limit and both roles honour it.
 	if n, ok, err := envPositiveInt("DEFRADB_P2P_RESOURCE_MEMORY_MIB"); err != nil {
@@ -290,6 +295,10 @@ func LoadConfig(path string) (*Config, error) {
 		return nil, fmt.Errorf("%w: got %d", ErrExcessiveSchemaTimeout, cfg.Schema.HTTPClientTimeoutSecs)
 	case cfg.Schema.HTTPClientTimeoutSecs == 0:
 		cfg.Schema.HTTPClientTimeoutSecs = DefaultSchemaHTTPClientTimeout
+	}
+
+	if err := checkPincHubs(cfg.DefraDB.P2P); err != nil {
+		return nil, err
 	}
 
 	return &cfg, nil
@@ -376,6 +385,7 @@ func (c *Config) ToInternalConfig() *defradb.Config {
 				ResourceMemoryMiB:       c.DefraDB.P2P.ResourceMemoryMiB,
 				ResourceFileDescriptors: c.DefraDB.P2P.ResourceFileDescriptors,
 				MaxStreamsPerPeer:       c.DefraDB.P2P.MaxStreamsPerPeer,
+				PincHubs:                c.DefraDB.P2P.PincHubs,
 			},
 			Store: defradb.DefraStoreConfig{
 				Path:                    c.DefraDB.Store.Path,

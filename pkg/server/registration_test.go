@@ -9,14 +9,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const testPeerID = "12D3KooWH1ttYYjgrHFgpzf5ToBD42LbAcRikCWN5eC5G39qVx5T"
+const testPeerID = "abababababababababababababababababababababababababababababababab"
 
 func containerP2P() *P2PInfo {
 	return &P2PInfo{
 		Enabled: true,
 		Self: &PeerInfo{
 			ID:        testPeerID,
-			Addresses: []string{"/ip4/127.0.0.1/tcp/9171", "/ip4/172.17.0.2/tcp/9171"},
+			Addresses: []string{"127.0.0.1:9171", "172.17.0.2:9171"},
 		},
 	}
 }
@@ -56,14 +56,15 @@ func TestHostIP(t *testing.T) {
 	require.Empty(t, hostIP(""))
 }
 
-func TestIsUsableIP4Multiaddr(t *testing.T) {
-	require.True(t, isUsableIP4Multiaddr("/ip4/65.21.94.184/tcp/9171"))
+func TestIsUsableIP4Address(t *testing.T) {
+	require.True(t, isUsableIP4Address("65.21.94.184:9171"))
 
-	require.False(t, isUsableIP4Multiaddr("/ip4/172.17.0.2/tcp/9171"))
-	require.False(t, isUsableIP4Multiaddr("/ip4/127.0.0.1/tcp/9171"))
-	require.False(t, isUsableIP4Multiaddr("/ip4/0.0.0.0/tcp/9171"))
-	require.False(t, isUsableIP4Multiaddr("/dns4/host.example/tcp/9171"), "only ip4 is handled")
-	require.False(t, isUsableIP4Multiaddr(""))
+	require.False(t, isUsableIP4Address("172.17.0.2:9171"))
+	require.False(t, isUsableIP4Address("127.0.0.1:9171"))
+	require.False(t, isUsableIP4Address("0.0.0.0:9171"))
+	require.False(t, isUsableIP4Address("host.example:9171"), "only ip4 is handled")
+	require.False(t, isUsableIP4Address("[2001:db8::1]:9171"), "only ip4 is handled")
+	require.False(t, isUsableIP4Address(""))
 }
 
 // Localhost request against a containerised node: neither source has a routable address.
@@ -79,7 +80,7 @@ func TestDeriveConnectionString_PublicRequestHost(t *testing.T) {
 	r.Host = "65.21.94.184:8080"
 
 	require.Equal(t,
-		"/ip4/65.21.94.184/tcp/9171/p2p/"+testPeerID,
+		testPeerID+"@65.21.94.184:9171",
 		deriveConnectionString(r, containerP2P()),
 		"request address wins; port comes from the node's listen address")
 }
@@ -90,7 +91,7 @@ func TestDeriveConnectionString_ForwardedHostPreferred(t *testing.T) {
 	r.Host = "203.0.113.9:8080"
 	r.Header.Set("X-Forwarded-Host", "65.21.94.184")
 
-	require.Equal(t, "/ip4/65.21.94.184/tcp/9171/p2p/"+testPeerID, deriveConnectionString(r, containerP2P()))
+	require.Equal(t, testPeerID+"@65.21.94.184:9171", deriveConnectionString(r, containerP2P()))
 }
 
 // With host networking the node knows its public address, so a localhost request still works.
@@ -101,11 +102,11 @@ func TestDeriveConnectionString_PublicNodeAddress(t *testing.T) {
 		Enabled: true,
 		Self: &PeerInfo{
 			ID:        testPeerID,
-			Addresses: []string{"/ip4/127.0.0.1/tcp/9171", "/ip4/65.21.94.184/tcp/9171"},
+			Addresses: []string{"127.0.0.1:9171", "65.21.94.184:9171"},
 		},
 	}
 
-	require.Equal(t, "/ip4/65.21.94.184/tcp/9171/p2p/"+testPeerID, deriveConnectionString(r, p2p))
+	require.Equal(t, testPeerID+"@65.21.94.184:9171", deriveConnectionString(r, p2p))
 }
 
 func TestIsRoutableEndpointHost(t *testing.T) {
@@ -172,5 +173,5 @@ func TestDeriveConnectionString_NoPeerInfo(t *testing.T) {
 	require.Empty(t, deriveConnectionString(r, nil))
 	require.Empty(t, deriveConnectionString(r, &P2PInfo{Enabled: true}))
 	require.Empty(t, deriveConnectionString(r, &P2PInfo{Enabled: true, Self: &PeerInfo{}}),
-		"a peer ID is required to build a multiaddr")
+		"a peer ID is required to build a connection string")
 }

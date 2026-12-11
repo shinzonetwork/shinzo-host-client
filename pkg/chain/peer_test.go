@@ -1,46 +1,57 @@
 package chain
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
 
+const (
+	legacyID  = "12D3KooWHKLTdcAAYyemqPmenzkJ3tco9G7K7hXjAxqLbp424C3g"
+	legacyHex = "6f6db8423a0859e87e29b96efa3b328d358b0082bc40153c539584dc758d4f4f"
+)
+
 func TestParsePeer(t *testing.T) {
+	t.Parallel()
+	id := strings.Repeat("ab", 32)
 	cases := []struct {
-		desc string
-		addr string
-		want string
+		desc    string
+		addr    string
+		want    string
+		wantErr error
 	}{
-		{
-			"full multiaddr",
-			"/ip4/35.239.160.177/tcp/9171/p2p/12D3KooWNgSiQsYTdRon2r7439zSockGQxqwNSGFrwmdqTknhN6r",
-			"/ip4/35.239.160.177/tcp/9171/p2p/12D3KooWNgSiQsYTdRon2r7439zSockGQxqwNSGFrwmdqTknhN6r",
-		},
-		{"multiaddr without peer ID", "/ip4/35.239.160.177/tcp/9171", "/ip4/35.239.160.177/tcp/9171"},
-		{"IPv6 multiaddr", "/ip6/::1/tcp/9171", "/ip6/::1/tcp/9171"},
-		{"IPv4 with port", "35.239.160.177:9171", "/ip4/35.239.160.177/tcp/9171"},
-		{"IPv4 with another port", "10.0.0.1:4001", "/ip4/10.0.0.1/tcp/4001"},
-		{"loopback IPv4 with port", "127.0.0.1:9171", "/ip4/127.0.0.1/tcp/9171"},
-		{"IPv4 only", "35.239.160.177", "/ip4/35.239.160.177/tcp/9171"},
-		{"IPv6 with port", "[::1]:9171", "/ip6/::1/tcp/9171"},
-		{"full IPv6 with port", "[2001:db8::1]:4001", "/ip6/2001:db8::1/tcp/4001"},
-		{"IPv6 only", "::1", "/ip6/::1/tcp/9171"},
-		{"bracketed IPv6", "[::1]", "/ip6/::1/tcp/9171"},
-		{"not an address", "not-a-valid-address", ""},
-		{"host name with port", "not-an-ip:9171", ""},
-		{"unknown multiaddr protocol", "/invalid/format", ""},
+		{desc: "pinc peer", addr: id + "@35.239.160.177:9171", want: id + "@35.239.160.177:9171"},
+		{desc: "another port", addr: id + "@10.0.0.1:4001", want: id + "@10.0.0.1:4001"},
+		{desc: "missing port gets the default", addr: id + "@35.239.160.177", want: id + "@35.239.160.177:9171"},
+		{desc: "IPv6 with port", addr: id + "@[::1]:9171", want: id + "@[::1]:9171"},
+		{desc: "IPv6 without port", addr: id + "@::1", want: id + "@[::1]:9171"},
+		{desc: "bracketed IPv6 without port", addr: id + "@[2001:db8::1]", want: id + "@[2001:db8::1]:9171"},
+		{desc: "missing id", addr: "35.239.160.177:9171", wantErr: ErrMissingPeerID},
+		{desc: "empty id", addr: "@35.239.160.177:9171", wantErr: ErrInvalidPeerID},
+		{desc: "upper-case id", addr: strings.ToUpper(id) + "@10.0.0.1:9171", wantErr: ErrInvalidPeerID},
+		{desc: "short id", addr: "abcd@10.0.0.1:9171", wantErr: ErrInvalidPeerID},
+		{desc: "non-hex id", addr: strings.Repeat("zz", 32) + "@10.0.0.1:9171", wantErr: ErrInvalidPeerID},
+		// The pinc id the same node reported after the switch from libp2p.
+		{desc: "libp2p multiaddr", addr: "/ip4/35.239.160.177/tcp/9171/p2p/" + legacyID, want: legacyHex + "@35.239.160.177:9171"},
+		{desc: "libp2p IPv6 multiaddr", addr: "/ip6/::1/tcp/4001/p2p/" + legacyID, want: legacyHex + "@[::1]:4001"},
+		{desc: "libp2p multiaddr without tcp", addr: "/ip4/10.0.0.1/p2p/" + legacyID, want: legacyHex + "@10.0.0.1:9171"},
+		{desc: "libp2p multiaddr without id", addr: "/ip4/35.239.160.177/tcp/9171", wantErr: ErrLegacyPeerNoID},
+		{desc: "libp2p multiaddr with dns", addr: "/dns4/gen.example.com/tcp/9171/p2p/" + legacyID, wantErr: ErrInvalidIPAddress},
+		{desc: "libp2p secp256k1 id", addr: "/ip4/10.0.0.1/tcp/9171/p2p/16Uiu2HAmLhLvBoYaoZfaMUKuibM6ac163GwKY74c5kiSLg5KvLpY", wantErr: ErrInvalidPeerID},
+		{desc: "host name", addr: id + "@gen.example.com:9171", wantErr: ErrInvalidIPAddress},
 	}
 
 	for _, c := range cases {
 		t.Run(c.desc, func(t *testing.T) {
-			maddr, err := ParsePeer(c.addr)
-			if c.want == "" {
-				require.Error(t, err)
+			t.Parallel()
+			got, err := ParsePeer(c.addr)
+			if c.wantErr != nil {
+				require.ErrorIs(t, err, c.wantErr)
 				return
 			}
 			require.NoError(t, err)
-			require.Equal(t, c.want, maddr.String())
+			require.Equal(t, c.want, got)
 		})
 	}
 }

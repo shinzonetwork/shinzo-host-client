@@ -14,9 +14,9 @@ import (
 	"time"
 
 	"github.com/shinzonetwork/viewbundle-go"
+	node "github.com/sourcenetwork/defradb-go-sdk"
 	"github.com/sourcenetwork/defradb/client"
 	"github.com/sourcenetwork/defradb/client/options"
-	"github.com/sourcenetwork/defradb/node"
 	"github.com/sourcenetwork/lens/host-go/config/model"
 )
 

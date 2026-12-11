@@ -3,7 +3,7 @@ package defradb
 import (
 	"context"
 
-	"github.com/sourcenetwork/defradb/node"
+	node "github.com/sourcenetwork/defradb-go-sdk"
 )
 
 // SchemaApplier is implemented by types that know how to install a GraphQL

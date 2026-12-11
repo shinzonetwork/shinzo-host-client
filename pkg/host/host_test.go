@@ -39,9 +39,9 @@ import (
 	"github.com/shinzonetwork/shinzo-host-client/pkg/shinzohub"
 	"github.com/shinzonetwork/shinzo-host-client/pkg/view"
 	"github.com/shinzonetwork/viewbundle-go"
+	node "github.com/sourcenetwork/defradb-go-sdk"
 	"github.com/sourcenetwork/defradb/client"
 	defradbHttp "github.com/sourcenetwork/defradb/http"
-	"github.com/sourcenetwork/defradb/node"
 	"github.com/stretchr/testify/require"
 )
 
@@ -1772,7 +1772,7 @@ func TestHost_Close_Full(t *testing.T) {
 func TestStartHosting_ServesEnabledChains(t *testing.T) {
 	const (
 		other     = "Testchain__Devnet"
-		otherPeer = "/ip4/10.0.0.2/tcp/9171/p2p/12D3KooWNgg9VnEWeaoJYg5J2ehi9Ktfsxyise2Hkf4Mb12CaG6H"
+		otherPeer = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd@10.0.0.2:9171"
 	)
 	listener, err := net.Listen("tcp", testLoopbackAddr)
 	require.NoError(t, err)
@@ -1878,7 +1878,7 @@ func TestStartHosting_RefusesDriftedStore(t *testing.T) {
 func TestStartHosting_LeavesOutUnansweredChain(t *testing.T) {
 	const (
 		other     = "Testchain__Devnet"
-		otherPeer = "/ip4/10.0.0.2/tcp/9171/p2p/12D3KooWNgg9VnEWeaoJYg5J2ehi9Ktfsxyise2Hkf4Mb12CaG6H"
+		otherPeer = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd@10.0.0.2:9171"
 	)
 	listener, err := net.Listen("tcp", testLoopbackAddr)
 	require.NoError(t, err)

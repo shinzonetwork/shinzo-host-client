@@ -46,8 +46,8 @@ const (
 	// Loopback address on a port the OS picks.
 	testLoopbackAddr = "127.0.0.1:0"
 
-	// Multi-peer libp2p multiaddr used by peer_discovery_test.go.
-	testPeerMultiaddr = "/ip4/10.0.0.1/tcp/9171/p2p/12D3KooWNgSiQsYTdRon2r7439zSockGQxqwNSGFrwmdqTknhN6r"
+	// pinc peer string used by peer_discovery_test.go.
+	testPeerMultiaddr = "abababababababababababababababababababababababababababababababab@10.0.0.1:9171"
 
 	// Compact CID fixtures used in attestation batch tests.
 	testCID1 = "cid1"
