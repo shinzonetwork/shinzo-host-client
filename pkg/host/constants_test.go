@@ -82,6 +82,7 @@ const (
 	// Document field names used as keys in test documents.
 	gqlFieldAddress     = "address"
 	gqlFieldTo          = "to"
+	gqlFieldFrom        = "from"
 	gqlFieldBlockNumber = "blockNumber"
 	gqlFieldNumber      = "number"
 	gqlFieldTopics      = "topics"

@@ -2,6 +2,7 @@ package host
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"sync/atomic"
 
@@ -18,6 +19,8 @@ import (
 type EventReplicationFilter struct {
 	cfg         config.EventFilterConfig
 	collections chain.Collections
+	// base58 maps each base58 contract address in cfg to the account it names, on a Tron chain.
+	base58 map[string]string
 	// names maps a collection ID or version ID to the collection's name.
 	names atomic.Pointer[map[string]string]
 }
@@ -29,7 +32,23 @@ func NewEventReplicationFilter(cfg config.EventFilterConfig, collections chain.C
 	if !cfg.Enabled {
 		return nil
 	}
-	return &EventReplicationFilter{cfg: cfg, collections: collections}
+	f := &EventReplicationFilter{cfg: cfg, collections: collections}
+	if collections.Tron() {
+		f.base58 = make(map[string]string)
+		for _, g := range cfg.Groups {
+			for _, c := range g.Contracts {
+				if !strings.HasPrefix(c.Address, "T") {
+					continue
+				}
+				// CheckChainSettings refuses an address that does not decode. Left as written, it
+				// matches nothing.
+				if account, err := chain.TronAccount(c.Address); err == nil {
+					f.base58[c.Address] = account
+				}
+			}
+		}
+	}
+	return f
 }
 
 // ResolveCollections maps the collection ID and the version ID of each of cols to its name.
@@ -78,12 +97,18 @@ func (f *EventReplicationFilter) AllowReplication(
 	}
 
 	switch name {
+	case "":
+		// An ID ResolveCollections did not map. It goes first because the table a chain's family
+		// lacks, AccessListEntry on Tron and InternalTransfer elsewhere, has an empty name too.
+		return true
 	case f.collections.Transaction.Name:
 		return f.allowTransaction(fields)
 	case f.collections.Log.Name:
 		return f.allowLog(fields)
 	case f.collections.AccessListEntry.Name:
 		return f.allowAccessListEntry(fields)
+	case f.collections.InternalTransfer.Name:
+		return f.allowInternalTransfer(fields)
 	default:
 		// Unknown collection — let it through.
 		return true
@@ -116,7 +141,7 @@ func (f *EventReplicationFilter) allowTransaction(fields map[string]any) bool {
 		return true
 	}
 	to, _ := fieldString(fields, "to")
-	return f.matchesGroups(to, nil, colTypeTransaction)
+	return f.matchesGroups([]string{to}, nil, colTypeTransaction)
 }
 
 func (f *EventReplicationFilter) allowLog(fields map[string]any) bool {
@@ -125,7 +150,7 @@ func (f *EventReplicationFilter) allowLog(fields map[string]any) bool {
 	}
 	addr, _ := fieldString(fields, "address")
 	topics := fieldStringSlice(fields, "topics")
-	return f.matchesGroups(addr, topics, colTypeLog)
+	return f.matchesGroups([]string{addr}, topics, colTypeLog)
 }
 
 func (f *EventReplicationFilter) allowAccessListEntry(fields map[string]any) bool {
@@ -133,19 +158,30 @@ func (f *EventReplicationFilter) allowAccessListEntry(fields map[string]any) boo
 		return true
 	}
 	addr, _ := fieldString(fields, "address")
-	return f.matchesGroups(addr, nil, colTypeAccessListEntry)
+	return f.matchesGroups([]string{addr}, nil, colTypeAccessListEntry)
+}
+
+// allowInternalTransfer matches a contract filter against both the sender and the recipient, so a
+// contract's rule covers the transfers it makes and the ones it receives.
+func (f *EventReplicationFilter) allowInternalTransfer(fields map[string]any) bool {
+	if !hasFields(fields, "from", "to") {
+		return true
+	}
+	from, _ := fieldString(fields, "from")
+	to, _ := fieldString(fields, "to")
+	return f.matchesGroups([]string{from, to}, nil, colTypeInternalTransfer)
 }
 
 // ---------------------------------------------------------------------------
 // Core matching logic
 // ---------------------------------------------------------------------------
 
-// matchesGroups checks whether a document (identified by address, topics, and
+// matchesGroups checks whether a document (identified by its addresses, topics, and
 // collection type) matches any enabled filter group.
 //
 // In allowlist mode the document must match at least one group to be accepted.
 // In blocklist mode the document is rejected when it matches any group.
-func (f *EventReplicationFilter) matchesGroups(address string, topics []string, colType string) bool {
+func (f *EventReplicationFilter) matchesGroups(addresses, topics []string, colType string) bool {
 	isAllowlist := f.cfg.Mode != filterModeBlocklist // default to allowlist
 
 	matched := false
@@ -154,7 +190,8 @@ func (f *EventReplicationFilter) matchesGroups(address string, topics []string, 
 		if !g.Enabled {
 			continue
 		}
-		if f.groupMatches(g, address, topics, colType) {
+		matches := func(address string) bool { return f.groupMatches(g, address, topics, colType) }
+		if slices.ContainsFunc(addresses, matches) {
 			matched = true
 			break
 		}
@@ -194,7 +231,7 @@ func (f *EventReplicationFilter) groupMatches(
 			if !contractAppliesToType(cf, colType, f.cfg.CascadeFilters) {
 				continue
 			}
-			if strings.EqualFold(cf.Address, address) {
+			if strings.EqualFold(f.account(cf.Address), f.account(address)) {
 				return true
 			}
 		}
@@ -212,16 +249,30 @@ func (f *EventReplicationFilter) groupMatches(
 	return false
 }
 
+// account returns an address in the form contract filters compare: without 0x and, on a Tron chain,
+// as the 20-byte account. Tron stores the account after 41 in transactions and internal transfers
+// and alone in logs, and a contract filter can give it in base58.
+func (f *EventReplicationFilter) account(address string) string {
+	if account, ok := f.base58[address]; ok {
+		return account
+	}
+	address = trimHexPrefix(address)
+	if f.collections.Tron() && len(address) == 42 && strings.HasPrefix(address, "41") {
+		return address[2:]
+	}
+	return address
+}
+
 // contractAppliesToType checks if the ContractFilter is relevant for the given
 // collection type. When cascade is true, a filter targeting transaction also
-// applies to log and accessListEntry.
+// applies to log, accessListEntry and internalTransfer.
 func contractAppliesToType(cf config.ContractFilter, colType string, cascade bool) bool {
 	for _, t := range cf.Types {
 		if strings.EqualFold(t, colType) {
 			return true
 		}
 		if cascade && strings.EqualFold(t, colTypeTransaction) &&
-			(colType == colTypeLog || colType == colTypeAccessListEntry) {
+			(colType == colTypeLog || colType == colTypeAccessListEntry || colType == colTypeInternalTransfer) {
 			return true
 		}
 	}
@@ -234,19 +285,32 @@ func topicFilterMatches(tf config.TopicFilter, topics []string) bool {
 	if len(topics) == 0 || tf.Topic0 == "" {
 		return false
 	}
-	if !strings.EqualFold(tf.Topic0, topics[0]) {
+	if !sameHex(tf.Topic0, topics[0]) {
 		return false
 	}
-	if tf.Topic1 != "" && (len(topics) < 2 || !strings.EqualFold(tf.Topic1, topics[1])) {
+	if tf.Topic1 != "" && (len(topics) < 2 || !sameHex(tf.Topic1, topics[1])) {
 		return false
 	}
-	if tf.Topic2 != "" && (len(topics) < 3 || !strings.EqualFold(tf.Topic2, topics[2])) {
+	if tf.Topic2 != "" && (len(topics) < 3 || !sameHex(tf.Topic2, topics[2])) {
 		return false
 	}
-	if tf.Topic3 != "" && (len(topics) < 4 || !strings.EqualFold(tf.Topic3, topics[3])) {
+	if tf.Topic3 != "" && (len(topics) < 4 || !sameHex(tf.Topic3, topics[3])) {
 		return false
 	}
 	return true
+}
+
+// sameHex reports whether a and b are the same hex value, ignoring case and a 0x prefix.
+func sameHex(a, b string) bool {
+	return strings.EqualFold(trimHexPrefix(a), trimHexPrefix(b))
+}
+
+// trimHexPrefix returns s without a leading 0x or 0X.
+func trimHexPrefix(s string) string {
+	if len(s) >= 2 && strings.EqualFold(s[:2], "0x") {
+		return s[2:]
+	}
+	return s
 }
 
 // ---------------------------------------------------------------------------

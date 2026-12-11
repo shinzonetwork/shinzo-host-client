@@ -154,7 +154,7 @@ type ShinzoConfig struct {
 type EventFilterConfig struct {
 	Enabled        bool              `yaml:"enabled"`         // Master switch for filtering
 	Mode           string            `yaml:"mode"`            // "allowlist" (default) or "blocklist"
-	CascadeFilters bool              `yaml:"cascade_filters"` // If true, filtering a tx also filters its logs/ALEs
+	CascadeFilters bool              `yaml:"cascade_filters"` // If true, filtering a tx also filters its logs/ALEs/internal transfers
 	BlockRange     *BlockRangeFilter `yaml:"block_range"`     // Optional block number range filter
 	Groups         []FilterGroup     `yaml:"groups"`          // Named filter groups combined with OR logic
 }
@@ -169,9 +169,9 @@ type FilterGroup struct {
 
 // ContractFilter matches events by contract address.
 type ContractFilter struct {
-	Address string   `yaml:"address"` // Contract address (0x...)
+	Address string   `yaml:"address"` // Contract address (0x...); on a Tron chain also base58, or hex with its 41
 	Name    string   `yaml:"name"`    // Human-readable name for logging
-	Types   []string `yaml:"types"`   // Collection types to apply to: "transaction", "log", "accessListEntry"
+	Types   []string `yaml:"types"`   // Collection types to apply to: "transaction", "log", "accessListEntry", "internalTransfer"
 }
 
 // TopicFilter matches log events by topic values.
@@ -298,9 +298,10 @@ func LoadConfig(path string) (*Config, error) {
 // CheckChainSettings refuses settings the configured chains cannot use. Snapshots need a host serving
 // Ethereum mainnet alone: a snapshot does not name its chain, so another chain's host would import an
 // Ethereum mainnet snapshot, and with snapshots enabled no chain is pruned, including chains the
-// snapshot does not cover. The event filter's rules name one chain's collections and EVM fields, so
-// it needs a host serving one chain. Neither works on a tokens-mode chain: snapshots hold full-mode
-// tables, and the filter's rules name them. cfg must list at least one chain.
+// snapshot does not cover. The event filter's rules name one chain's collections and fields, so it
+// needs a host serving one chain, and on a Tron chain each base58 contract address must decode.
+// Neither works on a tokens-mode chain: snapshots hold full-mode tables, and the filter's rules name
+// them. cfg must list at least one chain.
 func CheckChainSettings(cfg *Config) error {
 	if cfg.HostConfig.Snapshot.Enabled {
 		if len(cfg.Chains) > 1 {
@@ -319,6 +320,19 @@ func CheckChainSettings(cfg *Config) error {
 		}
 		if cfg.Chains[0].Mode == chain.ModeTokens {
 			return fmt.Errorf("%s: %w", cfg.Chains[0].Prefix, ErrEventFilterTokensMode)
+		}
+		if cfg.Chains[0].Collections().Tron() {
+			for _, g := range cfg.Shinzo.EventFilter.Groups {
+				for _, c := range g.Contracts {
+					// A base58 Tron address starts with T; any other address is hex.
+					if !strings.HasPrefix(c.Address, "T") {
+						continue
+					}
+					if _, err := chain.TronAccount(c.Address); err != nil {
+						return fmt.Errorf("event_filter group %q: %w", g.Name, err)
+					}
+				}
+			}
 		}
 	}
 	return nil
