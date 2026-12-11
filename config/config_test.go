@@ -395,6 +395,10 @@ func TestLoadConfig_Chains(t *testing.T) {
 	ethereum := []chain.Config{{Prefix: chain.EthereumMainnet}}
 	tokensEthereum := "chains:\n  - prefix: Ethereum__Mainnet\n    mode: tokens\n    caip2: eip155:1\n    signers: [02aa]\n    required: 1\n" +
 		"    assets: [{id: 8d0d000ee44948fc98c9b98a4fa4921476f08b0d, supply_slot: \"0x35\"}]\n    start: {block: 100, hash: \"0x" + strings.Repeat("ab", 32) + "\"}\n"
+	tronFilter := func(address string) string {
+		return "chains:\n  - prefix: Tron__Mainnet\n    caip2: tron:728126428\nshinzo:\n  event_filter:\n    enabled: true\n" +
+			"    groups:\n      - name: usdt\n        contracts:\n          - address: " + address + "\n"
+	}
 	cases := []struct {
 		desc       string
 		yaml       string
@@ -470,6 +474,16 @@ func TestLoadConfig_Chains(t *testing.T) {
 			desc:    "event filter on two chains",
 			yaml:    "chains:\n  - prefix: Ethereum__Mainnet\n  - prefix: Testchain__Devnet\nshinzo:\n  event_filter:\n    enabled: true\n",
 			wantErr: ErrEventFilterChains,
+		},
+		{
+			desc: "event filter on Tron with a base58 contract",
+			yaml: tronFilter("TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"),
+			want: []chain.Config{{Prefix: "Tron__Mainnet", CAIP2: "tron:728126428"}},
+		},
+		{
+			desc:    "event filter on Tron with a base58 contract that does not decode",
+			yaml:    tronFilter("TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6u"),
+			wantErr: chain.ErrInvalidTronAddress,
 		},
 	}
 
