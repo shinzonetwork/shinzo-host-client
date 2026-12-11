@@ -77,8 +77,8 @@ shinzo:
     #        "blocklist"          - accept everything EXCEPT documents matching a group.
     mode: "allowlist"
     # When true, a contract filter with types: ["transaction"] also applies to
-    # logs and access-list entries from the same address. Set to false for
-    # strict per-type matching only.
+    # logs, access-list entries and internal transfers from the same address.
+    # Set to false for strict per-type matching only.
     cascade_filters: true
     # Optional block range gate (omit to accept all blocks):
     # block_range:
@@ -91,11 +91,13 @@ shinzo:
     groups:
       - name: "uniswap-v3"       # Human-readable label (for logs)
         enabled: false             # Set to false to disable this group without removing it
-        # Contract filters - match documents by on-chain address.
+        # Contract filters - match documents by on-chain address. On a Tron chain
+        # an address can also be base58 (T...), or hex with its 41.
         # "types" controls which collection types this address applies to:
         #   "transaction" - matches tx.to field
         #   "log"         - matches log.address field
         #   "accessListEntry" - matches accessListEntry.address field
+        #   "internalTransfer" - matches internalTransfer.from or .to field
         # Multiple types can be combined: ["transaction", "log"]
         contracts:
           - name: "Uniswap V3 Router 2"

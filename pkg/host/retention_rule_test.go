@@ -27,6 +27,7 @@ type namedCollection struct {
 
 func (c namedCollection) Name() string         { return c.name }
 func (c namedCollection) CollectionID() string { return c.id }
+func (c namedCollection) VersionID() string    { return c.id }
 func (c namedCollection) Version() client.CollectionVersion {
 	return client.CollectionVersion{Fields: c.fields}
 }

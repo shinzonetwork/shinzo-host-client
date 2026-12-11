@@ -235,7 +235,7 @@ func StartHostingWithEventSubscription(cfg *config.Config) (*Host, error) { //no
 	// The event filter and snapshots use only the first chain. Config allows them only on a host
 	// serving one chain, and that host does not start when its chain is disabled.
 	served := cfg.Chains[0]
-	collections := chain.EVM(served.Prefix)
+	collections := served.Collections()
 
 	// Every configured chain gets a cutoff and a retention-rule entry in pruned, in cfg.Chains order.
 	// Only chains with all their tables stored get a pruner below.
