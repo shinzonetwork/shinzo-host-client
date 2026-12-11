@@ -87,3 +87,31 @@ func TestTokens(t *testing.T) {
 
 	require.Equal(t, EVM("Bsc__Mainnet"), Config{Prefix: "Bsc__Mainnet"}.Collections())
 }
+
+// A full-mode chain with a tron caip2 has the tables Tron generators write, named as they name them,
+// with InternalTransfer in place of AccessListEntry. A full-mode chain with an eip155 caip2 has the
+// EVM tables.
+func TestTron(t *testing.T) {
+	block := Collection{Name: "Tron__Mainnet__Block", HeightField: "number"}
+	transaction := Collection{Name: "Tron__Mainnet__Transaction", HeightField: "blockNumber"}
+	log := Collection{Name: "Tron__Mainnet__Log", HeightField: "blockNumber"}
+	transfer := Collection{Name: "Tron__Mainnet__InternalTransfer", HeightField: "blockNumber"}
+	signature := Collection{Name: "Tron__Mainnet__BlockSignature", HeightField: "blockNumber"}
+	snapshot := Collection{Name: "Tron__Mainnet__SnapshotSignature", HeightField: "endBlock"}
+
+	got := Config{Prefix: "Tron__Mainnet", CAIP2: "tron:728126428"}.Collections()
+	require.Equal(t, Collections{
+		Prefix:            "Tron__Mainnet",
+		Block:             block,
+		Transaction:       transaction,
+		Log:               log,
+		InternalTransfer:  transfer,
+		BlockSignature:    signature,
+		SnapshotSignature: snapshot,
+		AttestationRecord: Collection{Name: "Tron__Mainnet__AttestationRecord", HeightField: "blockNumber"},
+	}, got)
+	require.Equal(t, []Collection{block, transaction, log, transfer, signature, snapshot}, got.Generated())
+	require.Equal(t, []string{block.Name, transaction.Name, transfer.Name, log.Name, signature.Name}, got.Subscribed())
+
+	require.Equal(t, EVM("Bsc__Mainnet"), Config{Prefix: "Bsc__Mainnet", CAIP2: "eip155:56"}.Collections())
+}

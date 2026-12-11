@@ -231,6 +231,16 @@ func TestServedSchemasStopsEarly(t *testing.T) {
 	require.False(t, secondCalled.Load(), "a generator was contacted after the caller stopped")
 }
 
+// tronSchemaHandler serves the schema a Tron generator serves for Tron__Mainnet.
+func tronSchemaHandler(t *testing.T) http.HandlerFunc {
+	sdl, err := os.ReadFile(filepath.Join("..", "schema", "testdata", "generator_tron_schema.graphql"))
+	require.NoError(t, err)
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		require.NoError(t, json.NewEncoder(w).Encode(localschema.Response{Network: "Tron__Mainnet", Schema: string(sdl)}))
+	}
+}
+
 func TestChainsApplier(t *testing.T) {
 	const (
 		other = "Testchain__Devnet"
@@ -427,6 +437,55 @@ func TestChainsApplierTokensMode(t *testing.T) {
 	require.NoError(t, switched.ApplySchema(ctx, node))
 	require.Equal(t, []chain.Config{ethereum}, switched.enabled)
 	require.Equal(t, map[string]string{prefix: server.ReasonOtherTablesStored}, switched.reasons)
+	got, err = node.DB.ListP2PCollections(ctx)
+	require.NoError(t, err)
+	require.ElementsMatch(t, ethereum.Collections().Subscribed(), got)
+}
+
+// A full-mode Tron chain stores the tables its generator serves and the host's AttestationRecord, and
+// subscribes to exactly its tables, InternalTransfer included. Removing the chain from the config, or
+// drift that disables it, unsubscribes all of them.
+func TestChainsApplierTron(t *testing.T) {
+	ctx := context.Background()
+	schemaCfg := config.SchemaConfig{IndexerSchemaEndpoint: config.DefaultIndexerSchemaEndpoint, HTTPClientTimeoutSecs: 1}
+	tronGenerator := httptest.NewServer(tronSchemaHandler(t))
+	t.Cleanup(tronGenerator.Close)
+	ethereumGenerator := httptest.NewServer(schemaHandler(t, chain.EthereumMainnet))
+	t.Cleanup(ethereumGenerator.Close)
+	ethereum := chain.Config{Prefix: chain.EthereumMainnet, Generators: []chain.Generator{{URL: ethereumGenerator.URL}}}
+	tron := chain.Config{Prefix: "Tron__Mainnet", CAIP2: "tron:728126428", Generators: []chain.Generator{{URL: tronGenerator.URL}}}
+
+	applier := &chainsApplier{schemaCfg: schemaCfg, chains: []chain.Config{ethereum, tron}}
+	node, err := defradb.StartDefraInstanceWithTestConfig(t, defradb.DefaultConfig, applier)
+	require.NoError(t, err)
+	defer func() { _ = node.Close(ctx) }()
+	require.Equal(t, []chain.Config{ethereum, tron}, applier.enabled)
+	collections := tron.Collections()
+	for _, col := range append(collections.Generated(), collections.AttestationRecord) {
+		_, err := node.DB.GetCollectionByName(ctx, col.Name)
+		require.NoError(t, err, col.Name)
+	}
+	both := append(ethereum.Collections().Subscribed(), collections.Subscribed()...)
+	got, err := node.DB.ListP2PCollections(ctx)
+	require.NoError(t, err)
+	require.ElementsMatch(t, both, got)
+
+	withoutTron := &chainsApplier{schemaCfg: schemaCfg, chains: []chain.Config{ethereum}}
+	require.NoError(t, withoutTron.ApplySchema(ctx, node))
+	require.Equal(t, []string{tron.Prefix}, withoutTron.removed)
+	got, err = node.DB.ListP2PCollections(ctx)
+	require.NoError(t, err)
+	require.ElementsMatch(t, ethereum.Collections().Subscribed(), got)
+
+	require.NoError(t, applier.ApplySchema(ctx, node))
+	got, err = node.DB.ListP2PCollections(ctx)
+	require.NoError(t, err)
+	require.ElementsMatch(t, both, got)
+	_, err = node.DB.AddCollection(ctx, "type Tron__Mainnet__Extra { a: Int }")
+	require.NoError(t, err)
+	require.NoError(t, applier.ApplySchema(ctx, node))
+	require.Equal(t, []chain.Config{ethereum}, applier.enabled)
+	require.Equal(t, map[string]string{tron.Prefix: server.ReasonSchemaDrift}, applier.reasons)
 	got, err = node.DB.ListP2PCollections(ctx)
 	require.NoError(t, err)
 	require.ElementsMatch(t, ethereum.Collections().Subscribed(), got)

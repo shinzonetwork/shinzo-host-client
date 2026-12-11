@@ -186,3 +186,14 @@ func TestCollectionConfigForTokensMode(t *testing.T) {
 		Dependents: []chain.Collection{c.Evidence, c.StateCapture, c.BlockAttestation, c.VerifiedBlock},
 	}, CollectionConfigFor(c))
 }
+
+// A Tron chain is pruned by its Block height, with InternalTransfer where an EVM chain has
+// AccessListEntry.
+func TestCollectionConfigForTron(t *testing.T) {
+	c := chain.Tron("Tron__Mainnet")
+	require.Equal(t, CollectionConfig{
+		Prefix:     "Tron__Mainnet",
+		Block:      c.Block,
+		Dependents: []chain.Collection{c.InternalTransfer, c.Log, c.Transaction, c.BlockSignature, c.AttestationRecord, c.SnapshotSignature},
+	}, CollectionConfigFor(c))
+}

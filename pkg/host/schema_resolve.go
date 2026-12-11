@@ -65,12 +65,12 @@ func (a *chainsApplier) ApplySchema(ctx context.Context, n *node.Node) error {
 		err = applier.ApplySchema(ctx, n)
 		if reason := disabledReason(err); reason != "" {
 			// DefraDB keeps subscriptions across restarts, so any from an earlier start are removed,
-			// including those of the mode the chain had before its mode changed.
+			// whichever of the EVM, Tron or tokens-mode tables the chain had then.
 			stored, listErr := n.DB.GetCollections(ctx)
 			if listErr != nil {
 				return fmt.Errorf("read stored collections: %w", listErr)
 			}
-			subscribed := slices.Concat(chain.EVM(c.Prefix).Subscribed(), chain.Tokens(c.Prefix).Subscribed())
+			subscribed := slices.Concat(chain.EVM(c.Prefix).Subscribed(), chain.Tron(c.Prefix).Subscribed(), chain.Tokens(c.Prefix).Subscribed())
 			if err := n.DB.DeleteP2PCollections(ctx, storedNames(stored, subscribed)); err != nil {
 				return fmt.Errorf("unsubscribe %s: %w", c.Prefix, err)
 			}
@@ -129,28 +129,30 @@ func (a *chainsApplier) removeUnlistedChains(ctx context.Context, n *node.Node) 
 	}
 	// A full-mode chain has a "<prefix>__BlockSignature" table and a tokens-mode chain a
 	// "<prefix>__BlockAttestation" table, so either under a prefix the config does not list belongs to
-	// a removed chain in that table's mode. A view's name is whatever its SDL declares, so views are
-	// skipped.
+	// a removed chain in that table's mode. A full-mode chain's other tables are the EVM or the Tron
+	// ones. A view's name is whatever its SDL declares, so views are skipped.
 	signatureSuffix := chain.EVM("").BlockSignature.Name
 	attestationSuffix := chain.Tokens("").BlockAttestation.Name
 	var removed []string
 	for _, col := range cols {
-		var collections chain.Collections
+		var prefix string
+		var subscribed []string
 		switch name := col.Name(); {
 		case col.Version().Query.HasValue():
 			continue
 		case strings.HasSuffix(name, signatureSuffix):
-			collections = chain.EVM(strings.TrimSuffix(name, signatureSuffix))
+			prefix = strings.TrimSuffix(name, signatureSuffix)
+			subscribed = slices.Concat(chain.EVM(prefix).Subscribed(), chain.Tron(prefix).Subscribed())
 		case strings.HasSuffix(name, attestationSuffix):
-			collections = chain.Tokens(strings.TrimSuffix(name, attestationSuffix))
+			prefix = strings.TrimSuffix(name, attestationSuffix)
+			subscribed = chain.Tokens(prefix).Subscribed()
 		default:
 			continue
 		}
-		prefix := collections.Prefix
 		if configured[prefix] {
 			continue
 		}
-		if err := n.DB.DeleteP2PCollections(ctx, storedNames(cols, collections.Subscribed())); err != nil {
+		if err := n.DB.DeleteP2PCollections(ctx, storedNames(cols, subscribed)); err != nil {
 			return nil, fmt.Errorf("unsubscribe removed chain %s: %w", prefix, err)
 		}
 		logger.Sugar.Warnf("Chain %s removed: the config does not list it, so it is unsubscribed; its tables and data stay until the store is wiped", prefix)

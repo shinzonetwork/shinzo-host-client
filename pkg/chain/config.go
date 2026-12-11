@@ -18,8 +18,13 @@ var prefixPattern = regexp.MustCompile(`^[A-Z][A-Za-z0-9]*__[A-Z][A-Za-z0-9]*$`)
 // startHashPattern is a block hash in the form the verifier compares start.hash with.
 var startHashPattern = regexp.MustCompile(`^0x[0-9a-f]{64}$`)
 
-// Chain modes. Full mode serves every block, transaction, log and access-list entry. Tokens mode
-// serves block headers and the signed evidence for the chain's assets only.
+// fullModeCAIP2Pattern is a full-mode chain's caip2: a family the host has full-mode tables for, and
+// the chain ID in base 10 without leading zeros, the form the evidence codec accepts.
+var fullModeCAIP2Pattern = regexp.MustCompile(`^(eip155|tron):[1-9][0-9]*$`)
+
+// Chain modes. Full mode serves every block, transaction and log, with an EVM chain's access-list
+// entries or a Tron chain's internal transfers. Tokens mode serves block headers and the signed
+// evidence for the chain's assets only.
 const (
 	ModeFull   = "full"
 	ModeTokens = "tokens"
@@ -28,11 +33,12 @@ const (
 // Config is a chain the host serves.
 type Config struct {
 	Prefix string `yaml:"prefix"`
-	// Mode is ModeFull, the default, or ModeTokens. The keys from CAIP2 to Start are tokens mode's,
+	// Mode is ModeFull, the default, or ModeTokens. The keys from Signers to Start are tokens mode's,
 	// and a full-mode chain refuses them.
 	Mode string `yaml:"mode"`
 	// CAIP2 is the chain's CAIP-2 ID, such as eip155:56. Its namespace picks the family that checks
-	// the chain's blocks.
+	// a tokens-mode chain's blocks, and a full-mode chain's tables: Tron's for tron, and the EVM ones
+	// for eip155 or no caip2.
 	CAIP2 string `yaml:"caip2"`
 	// Signers are the compressed secp256k1 public keys, in lower-case hex, of the generators whose
 	// block attestations count.
@@ -110,7 +116,6 @@ func Validate(chains []Config) error {
 		if err := validateMode(c); err != nil {
 			return fmt.Errorf("chain %q: %w", c.Prefix, err)
 		}
-		// Only a tokens-mode chain has a caip2; validateMode refuses one in full mode.
 		if c.CAIP2 != "" {
 			if other, ok := caip2s[c.CAIP2]; ok {
 				return fmt.Errorf("chains %q and %q caip2 %q: %w", other, c.Prefix, c.CAIP2, ErrDuplicateCAIP2)
@@ -134,17 +139,19 @@ func Validate(chains []Config) error {
 }
 
 // validateMode checks the chain's mode, and that a full-mode chain sets none of the tokens-mode
-// keys, which would have no effect there. In tokens mode it checks only what the evidence codec's
-// rule.New does not: that assets are set, start.hash is a lower-case 0x block hash and start.block
-// is not negative.
+// keys, which would have no effect there, and that its caip2, if set, names a family the host has
+// full-mode tables for. In tokens mode it checks only what the evidence codec's rule.New does not:
+// that assets are set, start.hash is a lower-case 0x block hash and start.block is not negative.
 func validateMode(c Config) error {
 	switch c.Mode {
 	case "", ModeFull:
+		if c.CAIP2 != "" && !fullModeCAIP2Pattern.MatchString(c.CAIP2) {
+			return fmt.Errorf("caip2 %q: %w", c.CAIP2, ErrInvalidFullModeCAIP2)
+		}
 		tokenKeys := []struct {
 			name string
 			set  bool
 		}{
-			{"caip2", c.CAIP2 != ""},
 			{"signers", len(c.Signers) > 0},
 			{"required", c.Required != 0},
 			{"assets", len(c.Assets) > 0},
