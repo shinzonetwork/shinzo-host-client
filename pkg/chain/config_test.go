@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/shinzonetwork/shinzo-evidence-codec/rule"
 	"github.com/stretchr/testify/require"
 )
 
@@ -92,3 +93,24 @@ func TestValidate(t *testing.T) {
 
 // testPeerID is a pinc peer id: 64 lower-case hex digits.
 const testPeerID = "abababababababababababababababababababababababababababababababab"
+// A chain of each family the evidence codec checks is a valid config and a valid rule, so the host
+// can serve them together.
+func TestRuleConfigFamilies(t *testing.T) {
+	config := func(prefix, caip2 string, asset Asset) Config {
+		return Config{
+			Prefix: prefix, Mode: ModeTokens, CAIP2: caip2, Required: 1,
+			Signers: []string{"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"},
+			Assets:  []Asset{asset},
+			Start:   Start{Block: 100, Hash: "0x" + strings.Repeat("ab", 32)},
+		}
+	}
+	chains := []Config{
+		config(EthereumMainnet, "eip155:1", Asset{ID: "8d0d000ee44948fc98c9b98a4fa4921476f08b0d", SupplySlot: "0x35"}),
+		config("Tron__Mainnet", "tron:728126428", Asset{ID: "a614f803b6fd780986a42c78ec9c7f77e6ded13c"}),
+	}
+	require.NoError(t, Validate(chains))
+	for _, c := range chains {
+		_, err := rule.New(c.RuleConfig())
+		require.NoError(t, err, c.Prefix)
+	}
+}

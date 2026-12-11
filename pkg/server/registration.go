@@ -15,7 +15,7 @@ import (
 
 const (
 	registrationMessage = "Shinzo Network host registration"
-	registrationAppHost = "registration.shinzo.network"
+	registrationAppHost = "app.shinzo.network"
 )
 
 // DisplayRegistration represents the registration status and signed messages for display in the health endpoint.
@@ -77,7 +77,8 @@ func (hs *HealthServer) getRegistrationData(r *http.Request) (*DisplayRegistrati
 	return registration, nil
 }
 
-// registrationAppHandler redirects to the registration app with registration data as query params.
+// registrationAppHandler redirects to the registration app with this node's public address.
+// The app reads the registration data from the node itself.
 func (hs *HealthServer) registrationAppHandler(w http.ResponseWriter, r *http.Request) {
 	registration, err := hs.getRegistrationData(r)
 	if err != nil || registration == nil || !registration.Enabled {
@@ -92,16 +93,11 @@ func buildRegistrationAppURL(registration *DisplayRegistration) string {
 	redirectURL := url.URL{
 		Scheme: "https",
 		Host:   registrationAppHost,
-		Path:   "/host-registration",
+		Path:   "/participate/host/register",
 	}
-	query := redirectURL.Query()
-	query.Set("role", "host")
-	query.Set("signedMessage", registration.Message)
-	query.Set("defraPublicKey", registration.DefraPKRegistration.PublicKey)
-	query.Set("defraPublicKeySignedMessage", registration.DefraPKRegistration.SignedPKMsg)
-	query.Set("connectionString", registration.ConnectionString)
-	query.Set("endpointAddress", registration.EndpointAddress)
-	redirectURL.RawQuery = query.Encode()
+	if endpoint, err := url.Parse(registration.EndpointAddress); err == nil && endpoint.Host != "" {
+		redirectURL.RawQuery = url.Values{"node": {endpoint.Scheme + "://" + endpoint.Host}}.Encode()
+	}
 
 	return redirectURL.String()
 }

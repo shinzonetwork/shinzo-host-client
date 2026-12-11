@@ -11,6 +11,7 @@ import (
 
 	"github.com/shinzonetwork/shinzo-host-client/pkg/defradb"
 	node "github.com/sourcenetwork/defradb-go-sdk"
+	"github.com/sourcenetwork/defradb/client/options"
 	"github.com/stretchr/testify/require"
 )
 
@@ -31,6 +32,21 @@ func newLinkedNode(t *testing.T) *node.DB {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = n.Close(context.Background()) })
 	_, err = n.DB.AddCollection(context.Background(), linkedSDL)
+	require.NoError(t, err)
+	return n.DB
+}
+
+// newDevLinkedNode is a linkedSDL node in development mode, the only mode that serves BasicExport.
+func newDevLinkedNode(t *testing.T) *node.DB {
+	t.Helper()
+	ctx := context.Background()
+	nb := options.Node().SetDisableAPI(true).SetDisableP2P(true).SetEnableDevelopment(true)
+	nb.Store().SetPath(t.TempDir())
+	n, err := node.New(ctx, nb)
+	require.NoError(t, err)
+	require.NoError(t, n.Start(ctx))
+	t.Cleanup(func() { _ = n.Close(ctx) })
+	_, err = n.DB.AddCollection(ctx, linkedSDL)
 	require.NoError(t, err)
 	return n.DB
 }
@@ -85,7 +101,7 @@ func writePayload(t *testing.T, body string) string {
 func TestImportDocs_ExportRoundTrip(t *testing.T) {
 	// No t.Parallel: StartDefraInstanceWithTestConfig writes the shared DefaultConfig.
 	ctx := context.Background()
-	src := newLinkedNode(t)
+	src := newDevLinkedNode(t)
 	for _, m := range []string{
 		`mutation { add_Tx(input: {hash: "0x1"}) { _docID } }`,
 		`mutation { add_Tx(input: {hash: "0x2"}) { _docID } }`,

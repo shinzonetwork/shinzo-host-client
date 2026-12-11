@@ -53,15 +53,16 @@ type Config struct {
 
 // Asset is a token a tokens-mode chain tracks.
 type Asset struct {
-	// ID is the token in its family's form: on an evm chain, the contract address as 40 lower-case
-	// hex digits.
+	// ID is the token in its family's form: the contract address as 40 lower-case hex digits, on
+	// Tron without the 41 it starts with.
 	ID string `yaml:"id"`
 	// SupplySlot is, on an evm chain, the storage slot of the token's total supply in 0x-prefixed
-	// hex.
+	// hex. It is empty on Tron, which proves no storage.
 	SupplySlot string `yaml:"supply_slot"`
 }
 
-// Start is the block a tokens-mode chain's verification starts at.
+// Start is the block a tokens-mode chain's verification starts at. Hash is 0x-prefixed on every
+// chain; on Tron it is the block ID.
 type Start struct {
 	Block int64  `yaml:"block"`
 	Hash  string `yaml:"hash"`
