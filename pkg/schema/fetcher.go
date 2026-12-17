@@ -68,7 +68,7 @@ func prepareSchema(resp Response, c chain.Collections) (string, error) {
 	if err := checkSchema(resp, c); err != nil {
 		return "", fmt.Errorf("check schema: %w", err)
 	}
-	withIndexes, err := applyHostIndexes(resp.Schema, c.Prefix, SchemaGraphQL)
+	withIndexes, err := applyHostIndexes(resp.Schema, c.Prefix, SchemaGraphQL+internalTransferIndexes)
 	if err != nil {
 		return "", fmt.Errorf("apply host indexes: %w", err)
 	}
