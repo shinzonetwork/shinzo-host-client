@@ -7,7 +7,7 @@ import (
 	"reflect"
 	"strings"
 
-	"github.com/sourcenetwork/defradb/node"
+	node "github.com/sourcenetwork/defradb-go-sdk"
 )
 
 // queryClient provides a clean interface for executing GraphQL queries against DefraDB using the direct client.

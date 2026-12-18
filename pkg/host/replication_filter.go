@@ -11,15 +11,15 @@ import (
 	"github.com/shinzonetwork/shinzo-host-client/pkg/chain"
 )
 
-// EventReplicationFilter implements client.ReplicationFilter using the
+// EventReplicationFilter implements the SDK's node.ReplicationFilter using the
 // host's EventFilterConfig. It inspects incoming P2P document fields and
 // decides whether the document should be stored based on contract addresses,
 // event topics, and block-number ranges defined in the configuration.
 type EventReplicationFilter struct {
 	cfg         config.EventFilterConfig
 	collections chain.Collections
-	// names maps a collection ID or version ID to the collection's name.
-	names atomic.Pointer[map[string]string]
+	// resolved is set once the schema is applied; until then every document is allowed.
+	resolved atomic.Bool
 }
 
 // NewEventReplicationFilter creates a filter that applies cfg to the collections of one chain.
@@ -32,36 +32,26 @@ func NewEventReplicationFilter(cfg config.EventFilterConfig, collections chain.C
 	return &EventReplicationFilter{cfg: cfg, collections: collections}
 }
 
-// ResolveCollections maps the collection ID and the version ID of each of cols to its name.
-// DefraDB names a document's collection by collection ID, and a replicator retry by version ID,
-// which differs from the collection ID once the collection is patched. The IDs exist only once the
-// schema is applied, so until this runs the filter cannot tell which rules apply and allows every
+// ResolveCollections marks the schema as applied. Until this runs the filter allows every
 // document: DefraDB treats a refusal as final, so refusing then could drop a document the rules
 // would keep.
-func (f *EventReplicationFilter) ResolveCollections(cols []client.Collection) {
-	names := make(map[string]string, len(cols))
-	for _, col := range cols {
-		names[col.CollectionID()] = col.Name()
-		names[col.VersionID()] = col.Name()
-	}
-	f.names.Store(&names)
+func (f *EventReplicationFilter) ResolveCollections(_ []client.Collection) {
+	f.resolved.Store(true)
 }
 
-// AllowReplication implements client.ReplicationFilter. DefraDB can ask before a document's field
+// AllowReplication implements node.ReplicationFilter. DefraDB can ask before a document's field
 // values have arrived and treats a refusal as final, so a rule that needs a missing field allows
 // the document; DefraDB asks again once it has fetched the values. Every document is allowed until
 // ResolveCollections has run.
 func (f *EventReplicationFilter) AllowReplication(
 	_ context.Context,
-	collectionID string,
+	name string,
 	_ string,
 	fields map[string]any,
 ) bool {
-	names := f.names.Load()
-	if names == nil {
+	if !f.resolved.Load() {
 		return true
 	}
-	name := (*names)[collectionID]
 
 	// A block is checked against the block range by its number; signatures always pass.
 	switch name {

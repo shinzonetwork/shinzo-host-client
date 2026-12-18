@@ -9,9 +9,9 @@ import (
 	"strings"
 
 	"github.com/shinzonetwork/shinzo-host-client/pkg/defradb"
+	node "github.com/sourcenetwork/defradb-go-sdk"
 	"github.com/sourcenetwork/defradb/acp/identity"
 	"github.com/sourcenetwork/defradb/crypto"
-	"github.com/sourcenetwork/defradb/node"
 )
 
 const keyFileName string = "defra_identity.key"

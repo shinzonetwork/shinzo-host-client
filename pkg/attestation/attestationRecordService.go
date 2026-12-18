@@ -6,8 +6,8 @@ import (
 	"fmt"
 
 	"github.com/shinzonetwork/shinzo-host-client/pkg/constants"
+	node "github.com/sourcenetwork/defradb-go-sdk"
 	"github.com/sourcenetwork/defradb/client"
-	"github.com/sourcenetwork/defradb/node"
 	"github.com/sourcenetwork/immutable"
 )
 

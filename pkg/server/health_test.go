@@ -313,8 +313,8 @@ func TestRegistrationAppHandler_SuccessRedirect(t *testing.T) {
 		peerReg:  PeerIDRegistration{PeerID: "0xpeer1", SignedPeerMsg: "0xsig1"},
 		peerInfo: &P2PInfo{
 			Self: &PeerInfo{
-				ID:        "12D3KooWTestPeer",
-				Addresses: []string{"/ip4/0.0.0.0/tcp/9171"},
+				ID:        "abababababababababababababababababababababababababababababababab",
+				Addresses: []string{"0.0.0.0:9171"},
 			},
 		},
 	}
@@ -598,8 +598,8 @@ func TestGetRegistrationData_WithHost(t *testing.T) {
 		peerReg: PeerIDRegistration{PeerID: testRegPeerID, SignedPeerMsg: testRegSignedPeerID},
 		peerInfo: &P2PInfo{
 			Self: &PeerInfo{
-				ID:        "12D3KooWTestPeer",
-				Addresses: []string{"/ip4/198.51.100.10/tcp/9171"},
+				ID:        "abababababababababababababababababababababababababababababababab",
+				Addresses: []string{"198.51.100.10:9171"},
 			},
 		},
 	}
@@ -619,7 +619,7 @@ func TestGetRegistrationData_WithHost(t *testing.T) {
 	require.Equal(t, "0xpeer1", reg.PeerIDRegistration.PeerID)
 	require.Equal(t, "0xsig1", reg.PeerIDRegistration.SignedPeerMsg)
 	require.NotEmpty(t, reg.DID)
-	require.Equal(t, "/ip4/203.0.113.25/tcp/9171/p2p/12D3KooWTestPeer", reg.ConnectionString)
+	require.Equal(t, "abababababababababababababababababababababababababababababababab@203.0.113.25:9171", reg.ConnectionString)
 	require.Equal(t, "https://host.example.com/api/v0/graphql", reg.EndpointAddress)
 }
 

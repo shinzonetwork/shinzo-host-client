@@ -6,7 +6,7 @@ import (
 	"fmt"
 
 	"github.com/shinzonetwork/shinzo-host-client/pkg/view"
-	"github.com/sourcenetwork/defradb/node"
+	node "github.com/sourcenetwork/defradb-go-sdk"
 )
 
 // ViewProcessor orchestrates DefraDB setup for views (lens, migration, configuration)

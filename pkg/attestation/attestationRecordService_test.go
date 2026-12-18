@@ -6,8 +6,8 @@ import (
 	"testing"
 
 	"github.com/shinzonetwork/shinzo-host-client/pkg/defradb"
+	node "github.com/sourcenetwork/defradb-go-sdk"
 	defraclient "github.com/sourcenetwork/defradb/client"
-	"github.com/sourcenetwork/defradb/node"
 	"github.com/stretchr/testify/require"
 )
 
@@ -720,7 +720,9 @@ func TestUpdateAttestationRecord_DoesNotRecreateAPrunedRecord(t *testing.T) {
 	existing, err := lookupExistingAttestation(ctx, defraNode, col, record.AttestedDocID)
 	require.NoError(t, err)
 	require.NotNil(t, existing)
-	require.NoError(t, col.PurgeByDocIDs(ctx, []defraclient.DocID{existing.ID()}, true))
+	sdkCol, ok := col.(*node.Collection)
+	require.True(t, ok)
+	require.NoError(t, sdkCol.PurgeByDocIDs(ctx, []defraclient.DocID{existing.ID()}, true))
 
 	require.ErrorIs(t, updateAttestationRecord(ctx, col, existing, record), ErrDocumentNotFound)
 

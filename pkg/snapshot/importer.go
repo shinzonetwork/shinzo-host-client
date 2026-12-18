@@ -7,30 +7,17 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"os"
 	"path/filepath"
 
 	"github.com/shinzonetwork/shinzo-host-client/pkg/logger"
-	"github.com/sourcenetwork/defradb/client"
-	"github.com/sourcenetwork/defradb/client/options"
+	node "github.com/sourcenetwork/defradb-go-sdk"
 	"github.com/sourcenetwork/defradb/crypto"
-	"github.com/sourcenetwork/defradb/node"
 )
-
-// kvImportFieldMapping matches the JSON format expected by DefraDB's ImportRawKVsWithMapping.
-type kvImportFieldMapping struct {
-	CollectionName    string               `json:"collectionName"`
-	CollectionShortID uint32               `json:"collectionShortID"`
-	Fields            []kvImportFieldEntry `json:"fields"`
-}
-
-type kvImportFieldEntry struct {
-	Name    string `json:"name"`
-	FieldID string `json:"fieldID"`
-	ShortID uint32 `json:"shortID"`
-}
 
 // ImportResult holds the block range of an import operation.
 type ImportResult struct {
@@ -40,25 +27,20 @@ type ImportResult struct {
 
 // kvSnapshotHeader matches the header written by the indexer's KV snapshot format.
 type kvSnapshotHeader struct {
-	Magic               string                           `json:"magic"`
-	Version             int                              `json:"version"`
-	StartBlock          int64                            `json:"start_block"`
-	EndBlock            int64                            `json:"end_block"`
-	CreatedAt           string                           `json:"created_at"`
-	BlockSigMerkleRoots []string                         `json:"block_sig_merkle_roots,omitempty"`
-	FieldMappings       []*client.CollectionFieldMapping `json:"field_mappings,omitempty"`
+	Magic               string   `json:"magic"`
+	Version             int      `json:"version"`
+	StartBlock          int64    `json:"start_block"`
+	EndBlock            int64    `json:"end_block"`
+	CreatedAt           string   `json:"created_at"`
+	BlockSigMerkleRoots []string `json:"block_sig_merkle_roots,omitempty"`
 }
 
 // ImportWithVerification verifies the cryptographic signature and Merkle root,
-// then imports raw KV pairs into DefraDB. Does NOT rebuild indexes — the caller
+// then imports the snapshot's documents into DefraDB. Does NOT rebuild indexes — the caller
 // should call RebuildAllIndexes once after all snapshots are imported.
 // ImportWithVerification verifies and imports a signed KV snapshot.
 func ImportWithVerification(ctx context.Context, defraNode *node.Node, snapshotPath string, sig *SignatureData) (*ImportResult, error) {
-	if err := verifySignature(sig); err != nil {
-		return nil, fmt.Errorf("signature verification failed: %w", err)
-	}
-
-	header, gr, cleanup, err := openAndReadHeader(snapshotPath)
+	header, r, cleanup, err := openAndReadHeader(snapshotPath)
 	if err != nil {
 		return nil, err
 	}
@@ -68,13 +50,20 @@ func ImportWithVerification(ctx context.Context, defraNode *node.Node, snapshotP
 		return nil, err
 	}
 
-	count, err := importKVs(ctx, defraNode, gr, header)
+	// The signature covers the file's hash, so it's checked at EOF, before any doc is created.
+	r.atEOF = func(contentHash []byte) error {
+		if err := verifySignature(sig, contentHash); err != nil {
+			return fmt.Errorf("signature verification failed, a snapshot signed without its content hash needs re-signing: %w", err)
+		}
+		return nil
+	}
+	size, err := importKVs(ctx, defraNode.DB, r, header)
 	if err != nil {
 		return nil, err
 	}
 
-	logger.Sugar.Infof("KV snapshot imported: blocks %d-%d (%d KV pairs, signer: %s)",
-		header.StartBlock, header.EndBlock, count, sig.SignatureIdentity[:16]+"...")
+	logger.Sugar.Infof("KV snapshot imported: blocks %d-%d (%d payload bytes, signer: %s)",
+		header.StartBlock, header.EndBlock, size, sig.SignatureIdentity[:16]+"...")
 
 	return &ImportResult{
 		StartBlock: header.StartBlock,
@@ -82,8 +71,9 @@ func ImportWithVerification(ctx context.Context, defraNode *node.Node, snapshotP
 	}, nil
 }
 
-// openAndReadHeader opens the snapshot file and reads the header, returning a cleanup func.
-func openAndReadHeader(snapshotPath string) (*kvSnapshotHeader, *gzip.Reader, func(), error) {
+// openAndReadHeader opens the snapshot file and reads the header, returning a cleanup func. The
+// reader it returns hashes the decompressed file from its first byte.
+func openAndReadHeader(snapshotPath string) (*kvSnapshotHeader, *hashCheckReader, func(), error) {
 	f, err := os.Open(filepath.Clean(snapshotPath))
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("open snapshot: %w", err)
@@ -100,17 +90,40 @@ func openAndReadHeader(snapshotPath string) (*kvSnapshotHeader, *gzip.Reader, fu
 		_ = f.Close()
 	}
 
-	header, err := readSnapshotHeader(gr)
+	h := sha256.New()
+	r := &hashCheckReader{r: io.TeeReader(gr, h), h: h}
+	header, err := readSnapshotHeader(r)
 	if err != nil {
 		cleanup()
 		return nil, nil, nil, err
 	}
 
-	return header, gr, cleanup, nil
+	return header, r, cleanup, nil
+}
+
+// hashCheckReader hashes what it reads and, at EOF, hands the hash to atEOF. An error from atEOF
+// replaces io.EOF, so the reader's consumer never sees an unverified end of file.
+type hashCheckReader struct {
+	r     io.Reader
+	h     hash.Hash
+	atEOF func(contentHash []byte) error
+}
+
+func (c *hashCheckReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	if errors.Is(err, io.EOF) {
+		if c.atEOF == nil {
+			return n, ErrUnverifiedSnapshot
+		}
+		if checkErr := c.atEOF(c.h.Sum(nil)); checkErr != nil {
+			return n, checkErr
+		}
+	}
+	return n, err
 }
 
 // readSnapshotHeader reads and parses the length-prefixed JSON header from the gzip stream.
-func readSnapshotHeader(gr *gzip.Reader) (*kvSnapshotHeader, error) {
+func readSnapshotHeader(gr io.Reader) (*kvSnapshotHeader, error) {
 	var lenBuf [4]byte
 	if _, err := io.ReadFull(gr, lenBuf[:]); err != nil {
 		return nil, fmt.Errorf("read header length: %w", err)
@@ -170,54 +183,36 @@ func verifyHeaderAgainstSig(header *kvSnapshotHeader, sig *SignatureData) error 
 	return nil
 }
 
-func buildImportMappingJSON(ctx context.Context, defraNode *node.Node, mappings []*client.CollectionFieldMapping) ([]byte, error) {
-	if len(mappings) != 1 {
-		return nil, fmt.Errorf("got %d: %w", len(mappings), ErrExpectedOneFieldMapping)
+// importKVs imports the snapshot payload in r into db and returns its size in bytes. A v2 payload is
+// document backup JSON, written to a temp file for ImportDocs, so all of r is read (and checked at
+// EOF) before any doc is created. A v1 payload holds Go Badger KVs, which the Rust node cannot read.
+func importKVs(ctx context.Context, db collectionGetter, r io.Reader, header *kvSnapshotHeader) (int64, error) {
+	switch header.Version {
+	case snapshotVersionDocs:
+	case snapshotVersionKVs:
+		return 0, ErrV1Snapshot
+	default:
+		return 0, fmt.Errorf("version %d: %w", header.Version, ErrUnsupportedSnapshotVersion)
 	}
-	m := mappings[0]
 
-	cols, err := defraNode.DB.GetCollections(ctx, options.GetCollections().SetCollectionID(m.CollectionID))
+	tmp, err := os.CreateTemp("", "snapshot-*.json")
 	if err != nil {
-		return nil, fmt.Errorf("resolve collection %q: %w", m.CollectionID, err)
+		return 0, fmt.Errorf("create payload file: %w", err)
 	}
-	if len(cols) == 0 {
-		return nil, fmt.Errorf("collection %q: %w", m.CollectionID, ErrCollectionNotFound)
-	}
+	defer func() { _ = os.Remove(tmp.Name()) }()
 
-	importMapping := kvImportFieldMapping{
-		CollectionName:    cols[0].Name(),
-		CollectionShortID: m.CollectionShortID,
-	}
-	for shortID, fieldID := range m.FieldIDMapping {
-		importMapping.Fields = append(importMapping.Fields, kvImportFieldEntry{
-			FieldID: fieldID,
-			ShortID: shortID,
-		})
-	}
-
-	return json.Marshal(importMapping)
-}
-
-// importKVs imports raw KV pairs from the gzip reader into DefraDB.
-func importKVs(ctx context.Context, defraNode *node.Node, gr *gzip.Reader, header *kvSnapshotHeader) (int, error) {
-	var count int
-	var err error
-
-	var mappingJSON []byte
-	if len(header.FieldMappings) > 0 {
-		mappingJSON, err = buildImportMappingJSON(ctx, defraNode, header.FieldMappings)
-		if err != nil {
-			return 0, fmt.Errorf("build field mapping: %w", err)
-		}
-		count, err = defraNode.DB.ImportRawKVsWithMapping(ctx, gr, mappingJSON)
-	} else {
-		count, err = defraNode.DB.ImportRawKVs(ctx, gr)
+	size, err := io.Copy(tmp, r)
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
 	}
 	if err != nil {
-		return 0, fmt.Errorf("import raw KVs: %w", err)
+		return 0, fmt.Errorf("write payload file: %w", err)
 	}
 
-	return count, nil
+	if _, err := ImportDocs(ctx, db, tmp.Name()); err != nil {
+		return 0, fmt.Errorf("import documents: %w", err)
+	}
+	return size, nil
 }
 
 // RebuildAllIndexes rebuilds indexes for all collections after bulk KV import.
@@ -231,8 +226,9 @@ func RebuildAllIndexes(ctx context.Context, defraNode *node.Node, collections []
 	return nil
 }
 
-// verifySignature verifies the cryptographic signature on a snapshot.
-func verifySignature(sig *SignatureData) error {
+// verifySignature verifies the cryptographic signature on a snapshot over its merkle root and the
+// sha256 of the decompressed file.
+func verifySignature(sig *SignatureData, contentHash []byte) error {
 	merkleRootBytes, err := hex.DecodeString(sig.MerkleRoot)
 	if err != nil {
 		return fmt.Errorf("decode merkle root: %w", err)
@@ -258,7 +254,7 @@ func verifySignature(sig *SignatureData) error {
 		return fmt.Errorf("parse public key: %w", err)
 	}
 
-	valid, err := pubKey.Verify(merkleRootBytes, sigValueBytes)
+	valid, err := pubKey.Verify(signingMessage(merkleRootBytes, contentHash), sigValueBytes)
 	if err != nil {
 		return fmt.Errorf("verify: %w", err)
 	}
@@ -267,6 +263,13 @@ func verifySignature(sig *SignatureData) error {
 	}
 
 	return nil
+}
+
+// signingMessage matches the generator's SnapshotSigningMessage: the merkle root, then the content
+// hash.
+func signingMessage(merkleRoot, contentHash []byte) []byte {
+	msg := make([]byte, 0, len(merkleRoot)+len(contentHash))
+	return append(append(msg, merkleRoot...), contentHash...)
 }
 
 // computeSnapshotMerkleRoot computes a Merkle root from per-block block sig roots.

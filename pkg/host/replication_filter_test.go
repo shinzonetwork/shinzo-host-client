@@ -3,14 +3,10 @@ package host
 import (
 	"context"
 	"net"
-	"sync"
 	"testing"
 	"time"
 
-	"github.com/sourcenetwork/defradb/client"
-
 	"github.com/shinzonetwork/shinzo-host-client/config"
-	"github.com/shinzonetwork/shinzo-host-client/pkg/defradb"
 	"github.com/stretchr/testify/require"
 )
 
@@ -50,37 +46,6 @@ func TestNewEventReplicationFilter(t *testing.T) {
 // ---------------------------------------------------------------------------
 // AllowReplication
 // ---------------------------------------------------------------------------
-
-// The test chain's collections and their IDs by name, read once by testCollectionIDs.
-var (
-	filterCollectionsOnce sync.Once
-	filterCollections     []client.Collection
-	filterCollectionIDs   map[string]string
-)
-
-// testCollectionIDs returns the test chain's collections, with their IDs by name. DefraDB passes
-// the filter collection IDs, not names. The first call reads them from a node it starts and then
-// closes, and later calls reuse them: the tests read only each collection's name and ID, which stay
-// readable after the node closes.
-func testCollectionIDs(t *testing.T) ([]client.Collection, map[string]string) {
-	t.Helper()
-	filterCollectionsOnce.Do(func() {
-		ctx := context.Background()
-		node, err := defradb.StartDefraInstanceWithTestConfig(t, defradb.DefaultConfig, testSchemaApplier)
-		require.NoError(t, err)
-		defer func() { _ = node.Close(ctx) }()
-
-		cols, err := node.DB.GetCollections(ctx)
-		require.NoError(t, err)
-		ids := make(map[string]string, len(cols))
-		for _, col := range cols {
-			ids[col.Name()] = col.CollectionID()
-		}
-		filterCollections, filterCollectionIDs = cols, ids
-	})
-	require.NotNil(t, filterCollectionIDs, "an earlier test failed to read the collection IDs")
-	return filterCollections, filterCollectionIDs
-}
 
 func TestAllowReplication(t *testing.T) {
 	tests := []struct {
@@ -258,13 +223,12 @@ func TestAllowReplication(t *testing.T) {
 			want:       false,
 		},
 	}
-	cols, ids := testCollectionIDs(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			f := NewEventReplicationFilter(tt.cfg, testCollections)
 			require.NotNil(t, f)
-			f.ResolveCollections(cols)
-			got := f.AllowReplication(context.Background(), ids[tt.collection], "docID", tt.fields)
+			f.ResolveCollections(nil)
+			got := f.AllowReplication(context.Background(), tt.collection, "docID", tt.fields)
 			require.Equal(t, tt.want, got)
 		})
 	}
@@ -283,52 +247,16 @@ func TestAllowReplication_BeforeCollectionsResolved(t *testing.T) {
 		},
 	}, testCollections)
 	require.NotNil(t, f)
-	_, ids := testCollectionIDs(t)
 
 	// Each of these documents is outside the block range, and the transaction also misses the
-	// allowlist, yet nothing is refused before the filter knows which collection an ID belongs to.
+	// allowlist, yet nothing is refused before the schema is applied.
 	fields := map[string]any{gqlFieldTo: "0xDEF", gqlFieldBlockNumber: uint64(50), gqlFieldNumber: uint64(50)}
 	for _, name := range []string{testCollections.Block.Name, testCollections.BlockSignature.Name, testCollections.Transaction.Name} {
-		require.True(t, f.AllowReplication(context.Background(), ids[name], "docID", fields), name)
+		require.True(t, f.AllowReplication(context.Background(), name, "docID", fields), name)
 	}
 }
 
-// patchedCollection is a collection whose version ID differs from its collection ID, as it does
-// once the collection is patched.
-type patchedCollection struct {
-	client.Collection
-
-	versionID string
-}
-
-func (c patchedCollection) VersionID() string { return c.versionID }
-
-func TestAllowReplication_ByVersionID(t *testing.T) {
-	f := NewEventReplicationFilter(config.EventFilterConfig{
-		Enabled: true,
-		Mode:    filterModeAllowlist,
-		Groups: []config.FilterGroup{{
-			Enabled:   true,
-			Contracts: []config.ContractFilter{{Address: "0xABC", Types: []string{colTypeTransaction}}},
-		}},
-	}, testCollections)
-	require.NotNil(t, f)
-	cols, _ := testCollectionIDs(t)
-	var resolved []client.Collection
-	for _, col := range cols {
-		if col.Name() == testCollections.Transaction.Name {
-			col = patchedCollection{Collection: col, versionID: "patched-version"}
-		}
-		resolved = append(resolved, col)
-	}
-	f.ResolveCollections(resolved)
-
-	// A retry names the transaction's collection by its version ID, and the allowlist still applies.
-	require.True(t, f.AllowReplication(context.Background(), "patched-version", "docID", map[string]any{gqlFieldTo: "0xABC"}))
-	require.False(t, f.AllowReplication(context.Background(), "patched-version", "docID", map[string]any{gqlFieldTo: "0xDEF"}))
-}
-
-// A host with the event filter enabled installs it on its node with the collection IDs resolved, so
+// A host with the event filter enabled installs it on its node with the collections resolved, so
 // the filter applies its per-collection rules.
 func TestStartHostingResolvesTheFilterCollections(t *testing.T) {
 	ctx := context.Background()
@@ -364,8 +292,8 @@ func TestStartHostingResolvesTheFilterCollections(t *testing.T) {
 	require.NoError(t, err)
 	filter := h.DefraNode.ReplicationFilter
 	require.NotNil(t, filter)
-	require.True(t, filter.AllowReplication(ctx, col.CollectionID(), "docID", map[string]any{gqlFieldTo: "0xABC"}))
-	require.False(t, filter.AllowReplication(ctx, col.CollectionID(), "docID", map[string]any{gqlFieldTo: "0xDEF"}))
+	require.True(t, filter.AllowReplication(ctx, col.Name(), "docID", map[string]any{gqlFieldTo: "0xABC"}))
+	require.False(t, filter.AllowReplication(ctx, col.Name(), "docID", map[string]any{gqlFieldTo: "0xDEF"}))
 }
 
 // ---------------------------------------------------------------------------
@@ -1477,11 +1405,10 @@ func TestAllowReplication_BlockNoNumberField(t *testing.T) {
 		BlockRange: &config.BlockRangeFilter{MinBlock: 100, MaxBlock: 200},
 	}, testCollections)
 	require.NotNil(t, f)
-	cols, ids := testCollectionIDs(t)
-	f.ResolveCollections(cols)
+	f.ResolveCollections(nil)
 
 	// Block collection with no gqlFieldNumber field should be allowed (can't determine)
-	got := f.AllowReplication(context.Background(), ids[testCollections.Block.Name], "docID", map[string]any{})
+	got := f.AllowReplication(context.Background(), testCollections.Block.Name, "docID", map[string]any{})
 	require.True(t, got)
 }
 
@@ -1502,16 +1429,15 @@ func TestAllowReplication_TransactionBelowBlockRange(t *testing.T) {
 		},
 	}, testCollections)
 	require.NotNil(t, f)
-	cols, ids := testCollectionIDs(t)
-	f.ResolveCollections(cols)
+	f.ResolveCollections(nil)
 
 	// Transaction with blockNumber below range
-	got := f.AllowReplication(context.Background(), ids[testCollections.Transaction.Name], "docID",
+	got := f.AllowReplication(context.Background(), testCollections.Transaction.Name, "docID",
 		map[string]any{gqlFieldTo: "0xabc", gqlFieldBlockNumber: uint64(50)})
 	require.False(t, got)
 
 	// Transaction with blockNumber above range
-	got = f.AllowReplication(context.Background(), ids[testCollections.Transaction.Name], "docID",
+	got = f.AllowReplication(context.Background(), testCollections.Transaction.Name, "docID",
 		map[string]any{gqlFieldTo: "0xabc", gqlFieldBlockNumber: uint64(300)})
 	require.False(t, got)
 }
@@ -1532,16 +1458,15 @@ func TestAllowReplication_LogBlockRange(t *testing.T) {
 			},
 		},
 	}, testCollections)
-	cols, ids := testCollectionIDs(t)
-	f.ResolveCollections(cols)
+	f.ResolveCollections(nil)
 
 	// Log with blockNumber in range, matching address
-	got := f.AllowReplication(context.Background(), ids[testCollections.Log.Name], "docID",
+	got := f.AllowReplication(context.Background(), testCollections.Log.Name, "docID",
 		map[string]any{gqlFieldAddress: testHexLogLower, gqlFieldBlockNumber: uint64(150)})
 	require.True(t, got)
 
 	// Log with blockNumber out of range
-	got = f.AllowReplication(context.Background(), ids[testCollections.Log.Name], "docID",
+	got = f.AllowReplication(context.Background(), testCollections.Log.Name, "docID",
 		map[string]any{gqlFieldAddress: testHexLogLower, gqlFieldBlockNumber: uint64(50)})
 	require.False(t, got)
 }
@@ -1558,16 +1483,15 @@ func TestAllowReplication_AccessListEntryBlockRange(t *testing.T) {
 			},
 		},
 	}, testCollections)
-	cols, ids := testCollectionIDs(t)
-	f.ResolveCollections(cols)
+	f.ResolveCollections(nil)
 
 	// AccessListEntry with blockNumber in range
-	got := f.AllowReplication(context.Background(), ids[testCollections.AccessListEntry.Name], "docID",
+	got := f.AllowReplication(context.Background(), testCollections.AccessListEntry.Name, "docID",
 		map[string]any{gqlFieldAddress: testHexAleLower, gqlFieldBlockNumber: uint64(150)})
 	require.True(t, got)
 
 	// AccessListEntry with blockNumber below range
-	got = f.AllowReplication(context.Background(), ids[testCollections.AccessListEntry.Name], "docID",
+	got = f.AllowReplication(context.Background(), testCollections.AccessListEntry.Name, "docID",
 		map[string]any{gqlFieldAddress: testHexAleLower, gqlFieldBlockNumber: uint64(50)})
 	require.False(t, got)
 }

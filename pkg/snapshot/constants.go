@@ -11,6 +11,10 @@ const (
 	// snapshotMagic is the 4-byte file-header magic for kvSnapshot.
 	snapshotMagic = "DFKV"
 
+	// snapshotVersionKVs is a Go Badger raw KV payload; snapshotVersionDocs is document backup JSON.
+	snapshotVersionKVs  = 1
+	snapshotVersionDocs = 2
+
 	// Signature-type names accepted by importer.verifySignature. The
 	// lowercase variants are accepted alongside the canonical CamelCase
 	// forms because older snapshot writers emit them.

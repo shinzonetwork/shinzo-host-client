@@ -33,11 +33,11 @@ import (
 	"github.com/shinzonetwork/shinzo-host-client/pkg/verifier"
 	"github.com/shinzonetwork/shinzo-host-client/pkg/view"
 	"github.com/sourcenetwork/corelog"
+	node "github.com/sourcenetwork/defradb-go-sdk"
 	"github.com/sourcenetwork/defradb/client"
 	"github.com/sourcenetwork/defradb/client/options"
 	"github.com/sourcenetwork/defradb/event"
 	defradbHttp "github.com/sourcenetwork/defradb/http"
-	"github.com/sourcenetwork/defradb/node"
 )
 
 // parseTimeoutOrDefault parses a duration string or returns a default value.
@@ -147,6 +147,7 @@ type Host struct {
 	DefraNode      *node.Node
 	NetworkHandler *defradb.NetworkHandler // P2P network control
 	chains         []chain.Collections     // The enabled chains; the attestation listener attests their block signatures
+	retentionRule  *RetentionRule          // nil unless pruning without snapshots
 
 	// signature verifier as a service
 	blockSignatureVerifier *attestation.BlockSignatureVerifier // Block signature verifier for block-signed documents
@@ -251,11 +252,11 @@ func StartHostingWithEventSubscription(cfg *config.Config) (*Host, error) { //no
 		}
 	}
 	// A nil *RetentionRule stored in the interface would not be nil.
-	var retentionRule client.RetentionRule
+	var retentionRule defradb.RetentionRule
 	if rule != nil {
 		retentionRule = rule
 	}
-	var replicationFilter client.ReplicationFilter
+	var replicationFilter node.ReplicationFilter
 	eventFilter := NewEventReplicationFilter(cfg.Shinzo.EventFilter, collections)
 	if eventFilter != nil {
 		replicationFilter = eventFilter
@@ -342,6 +343,7 @@ func StartHostingWithEventSubscription(cfg *config.Config) (*Host, error) { //no
 		DefraNode:              defraNode,
 		NetworkHandler:         networkHandler,
 		chains:                 enabled,
+		retentionRule:          rule,
 		blockSignatureVerifier: attestation.NewBlockSignatureVerifier(blockSignatureCacheSize),
 		blockCIDCollector:      attestation.NewBlockCIDCollector(),
 		webhookCleanupFunction: func() {},
@@ -522,9 +524,8 @@ func StartHostingWithEventSubscription(cfg *config.Config) (*Host, error) { //no
 			}
 		}
 
-		// Resolve bootstrap peers: auto-discover peer IDs for addresses that don't include them
-		discoveryTimeout := time.Duration(cfg.DefraDB.P2P.PeerDiscoveryTimeoutMs) * time.Millisecond
-		bootstrapPeers := resolveBootstrapPeers(context.Background(), peerAddrs, discoveryTimeout)
+		// Validate bootstrap peers; pinc needs each peer's id in the configured string.
+		bootstrapPeers := resolveBootstrapPeers(peerAddrs)
 		// A generator's peer may also be listed as a bootstrap peer or under another chain.
 		slices.Sort(bootstrapPeers)
 		bootstrapPeers = slices.Compact(bootstrapPeers)
@@ -699,22 +700,16 @@ func (h *Host) GetPeerInfo() (*server.P2PInfo, error) {
 
 	ctx := context.Background()
 
-	// Get this node's own peer info (listening addresses)
+	// Get this node's own peer info (bare ip:port listening addresses); pinc ids come from the key.
 	ownAddresses, err := h.DefraNode.DB.PeerInfo(ctx)
 	if err != nil {
 		logger.Sugar.Warnf("Failed to get peer info from DefraDB: %v", err)
 		return p2pInfo, nil
 	}
-	ownPeers, _ := defradb.BootstrapIntoPeers(ownAddresses)
-
-	if len(ownPeers) > 0 {
-		var addresses []string
-		for _, p := range ownPeers {
-			addresses = append(addresses, p.Addresses...)
-		}
+	if id := h.DefraNode.PeerID(); id != "" && len(ownAddresses) > 0 {
 		p2pInfo.Self = &server.PeerInfo{
-			ID:        ownPeers[0].ID,
-			Addresses: addresses,
+			ID:        id,
+			Addresses: ownAddresses,
 		}
 	}
 
