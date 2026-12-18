@@ -85,6 +85,11 @@ func TestFetchSchema_Checks(t *testing.T) {
 			wantErr: ErrSchemaMissingType,
 		},
 		{
+			desc:    "Tron generator's tables",
+			resp:    Response{Network: chain.EthereumMainnet, Schema: strings.ReplaceAll(generatorTronSchema, "Tron__Mainnet__", chain.EthereumMainnet+"__")},
+			wantErr: ErrSchemaTronTables,
+		},
+		{
 			desc:    "missing indexed field",
 			resp:    Response{Network: chain.EthereumMainnet, Schema: strings.Replace(generatorSchema, "number: Int @index", "", 1)},
 			wantErr: ErrSchemaMissingIndexedField,
