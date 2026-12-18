@@ -23,10 +23,14 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: 'go.mod'
-      - run: make build
+
+      # A binary compiled on the runner can need a newer glibc than operators
+      # have, so this one is compiled on Debian 12 like the Docker image.
+      - name: Build host binary
+        run: |
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
+                     -v "$PWD:/src" -w /src \
+                     "golang:$(sed -n 's/^go //p' go.mod)-bookworm" make build
 
       - name: Extract version from tag
         id: meta
