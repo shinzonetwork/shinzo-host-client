@@ -67,12 +67,14 @@ func TestResolveSchema(t *testing.T) {
 		desc        string
 		prefix      string
 		mode        string
+		caip2       string
 		generators  []http.HandlerFunc
 		wantBuiltIn bool
 		wantErr     error
 	}{
 		{desc: "no generators", prefix: chain.EthereumMainnet, wantBuiltIn: true},
 		{desc: "Ethereum mainnet in tokens mode with no generators", prefix: chain.EthereumMainnet, mode: chain.ModeTokens, wantErr: errNoChainSchema},
+		{desc: "Ethereum mainnet with Tron's tables and no generators", prefix: chain.EthereumMainnet, caip2: "tron:728126428", wantErr: errNoChainSchema},
 		{desc: "a valid generator", prefix: chain.EthereumMainnet, generators: []http.HandlerFunc{valid}},
 		{desc: "the first generator fails", prefix: chain.EthereumMainnet, generators: []http.HandlerFunc{failing, valid}},
 		{desc: "the first generator times out", prefix: chain.EthereumMainnet, generators: []http.HandlerFunc{slow, valid}},
@@ -85,13 +87,13 @@ func TestResolveSchema(t *testing.T) {
 
 	for _, c := range cases {
 		t.Run(c.desc, func(t *testing.T) {
-			served := chain.Config{Prefix: c.prefix, Mode: c.mode}
+			served := chain.Config{Prefix: c.prefix, Mode: c.mode, CAIP2: c.caip2}
 			for _, handler := range c.generators {
 				srv := httptest.NewServer(handler)
 				t.Cleanup(srv.Close)
 				served.Generators = append(served.Generators, chain.Generator{URL: srv.URL})
 			}
-			collections := chain.EVM(c.prefix)
+			collections := served.Collections()
 			schemaCfg := config.SchemaConfig{IndexerSchemaEndpoint: config.DefaultIndexerSchemaEndpoint, HTTPClientTimeoutSecs: 1}
 
 			got, err := resolveSchema(context.Background(), schemaCfg, served, collections)

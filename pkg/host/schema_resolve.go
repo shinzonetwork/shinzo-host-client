@@ -179,13 +179,13 @@ func storedNames(cols []client.Collection, names []string) []string {
 // answer whose schema the checks refuse. When no schema passes, it returns errNoGeneratorSchema if a
 // generator answered, and errNoGeneratorAnswered if none did (each failed with
 // schema.ErrSchemaNoResponse).
-// With none configured, Ethereum mainnet in full mode uses the built-in schema and any other chain
-// gets errNoChainSchema. The built-in schema is never a fallback: generators may serve tables that
-// differ from it, and a host whose tables differ receives none of the chain's data. Each request
-// gets the timeout from schemaCfg.
+// With none configured, Ethereum mainnet in full mode with the EVM tables uses the built-in schema
+// and any other chain gets errNoChainSchema. The built-in schema is never a fallback: generators may
+// serve tables that differ from it, and a host whose tables differ receives none of the chain's data.
+// Each request gets the timeout from schemaCfg.
 func resolveSchema(ctx context.Context, schemaCfg config.SchemaConfig, served chain.Config, collections chain.Collections) (string, error) {
 	if len(served.Generators) == 0 {
-		if served.Prefix != chain.EthereumMainnet || served.Mode == chain.ModeTokens {
+		if served.Prefix != chain.EthereumMainnet || served.Mode == chain.ModeTokens || collections.Tron() {
 			return "", fmt.Errorf("no generators configured: %w", errNoChainSchema)
 		}
 		logger.Sugar.Infof("No generators configured for %s, using the built-in schema", served.Prefix)
