@@ -187,6 +187,8 @@ func TestStateHandler(t *testing.T) {
 		{name: "a chain outside eip155", chainID: "tron:728126428", generators: []string{honest}, wantStatus: http.StatusBadRequest},
 		{name: "a tokens-mode chain this host does not serve", chainID: "eip155:1", generators: []string{honest}, disabled: true, wantStatus: http.StatusBadRequest},
 		{name: "no generator's proof verifies", chainID: "eip155:1", generators: []string{lying, down}, wantStatus: http.StatusBadGateway, wantFailures: map[string]int64{lying: 1}},
+		// The account's proof verifies, but it covers no such slot.
+		{name: "a slot the proof does not cover", chainID: "eip155:1", generators: []string{honest}, slots: []string{fixture.SupplySlot, "0x01"}, wantStatus: http.StatusBadGateway, wantFailures: map[string]int64{honest: 1}},
 		{name: "an address that is not 20 bytes", chainID: "eip155:1", generators: []string{honest}, address: "0x8d0d", wantStatus: http.StatusBadRequest},
 		{name: "an address written without 0x", chainID: "eip155:1", generators: []string{honest}, address: strings.TrimPrefix(fixture.Contract, "0x"), wantStatus: http.StatusOK},
 		{name: "more slots than a generator proves", chainID: "eip155:1", generators: []string{honest}, slots: slices.Repeat([]string{fixture.SupplySlot}, maxStateSlots+1), wantStatus: http.StatusBadRequest},
