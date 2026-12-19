@@ -30,15 +30,16 @@ const (
 	// listener and on each generator.
 	stateEndpoint = "/api/v1/state"
 
-	// maxStateRequestBytes caps a state read's body. The largest valid read, maxStateSlots slots of
+	// maxStateRequestBytes caps a read's body. The largest valid read, maxStateSlots slots of
 	// 64 hex digits, is 70,771 bytes as compact JSON.
 	maxStateRequestBytes = 128 << 10
 
-	// stateTimeout bounds one state read, which asks the chain's generators one after another.
+	// stateTimeout bounds one read. A state read asks the chain's generators one after another, and a
+	// balances read asks them all at once.
 	stateTimeout = 60 * time.Second
 
-	// maxConcurrentStateReads is how many state reads are served at once. Each one asks a
-	// generator to call its RPC endpoint, so more are refused rather than queued.
+	// maxConcurrentStateReads is how many reads, of state or balances, are served at once. Each one
+	// asks generators to call their nodes, so more are refused rather than queued.
 	maxConcurrentStateReads = 4
 
 	// maxStateAnswerBytes caps a generator's state answer. A 1,000-slot answer is 7.04 MB on BSC and
@@ -87,31 +88,36 @@ type generatorStateAnswer struct {
 	Proof hexutil.Bytes `json:"proof"`
 }
 
-// StateHandler serves POST /api/v1/state for the host's enabled tokens-mode eip155 chains: it asks
-// the chain's generators in config order for a proof of the slots at a verified block and answers
-// with the first that verifies against that block's state root. Nothing is stored. A read arriving
-// while maxConcurrentStateReads are being served is refused with 503, a body over
-// maxStateRequestBytes is refused, and each read is given stateTimeout.
+// StateHandler serves the reads of the host's enabled tokens-mode chains: POST /api/v1/state on
+// eip155 chains, and POST /api/v1/balances on tron chains. Nothing is stored. A read arriving while
+// maxConcurrentStateReads are being served is refused with 503, a body over maxStateRequestBytes is
+// refused, and each read is given stateTimeout.
 func (h *Host) StateHandler() http.Handler {
 	client := schema.NewSchemaHTTPClient(h.config.Schema)
 	serving := make(chan struct{}, maxConcurrentStateReads)
-	mux := http.NewServeMux()
-	mux.HandleFunc("POST "+stateEndpoint, func(w http.ResponseWriter, r *http.Request) {
-		select {
-		case serving <- struct{}{}:
-			defer func() { <-serving }()
-		default:
-			http.Error(w, "too many state reads at once, retry later", http.StatusServiceUnavailable)
-			return
+	read := func(serve func(http.ResponseWriter, *http.Request, *http.Client)) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case serving <- struct{}{}:
+				defer func() { <-serving }()
+			default:
+				http.Error(w, "too many reads at once, retry later", http.StatusServiceUnavailable)
+				return
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, maxStateRequestBytes)
+			ctx, cancel := context.WithTimeout(r.Context(), stateTimeout)
+			defer cancel()
+			serve(w, r.WithContext(ctx), client)
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, maxStateRequestBytes)
-		ctx, cancel := context.WithTimeout(r.Context(), stateTimeout)
-		defer cancel()
-		h.serveState(w, r.WithContext(ctx), client)
-	})
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST "+stateEndpoint, read(h.serveState))
+	mux.HandleFunc("POST "+balancesEndpoint, read(h.serveBalances))
 	return mux
 }
 
+// serveState asks the chain's generators in config order for a proof of the slots at a verified
+// block and answers with the first that verifies against that block's state root.
 func (h *Host) serveState(w http.ResponseWriter, r *http.Request, client *http.Client) {
 	var req stateRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -168,7 +174,8 @@ const maxStateSlots = 1024
 
 // checkStateRequest returns the chain, address and slots req names, or why it cannot be served.
 func (h *Host) checkStateRequest(req stateRequest) (chain.Config, common.Address, []common.Hash, error) {
-	c, ok := h.stateChain(req.Chain)
+	// eip155 is the only family whose state the codec proves.
+	c, ok := h.tokensChain(req.Chain, "eip155")
 	if !ok {
 		return chain.Config{}, common.Address{}, nil, fmt.Errorf("%w: %q", errStateChain, req.Chain)
 	}
@@ -189,10 +196,10 @@ func (h *Host) checkStateRequest(req stateRequest) (chain.Config, common.Address
 	return c, common.HexToAddress(req.Address), slots, nil
 }
 
-// stateChain returns the enabled tokens-mode chain whose CAIP-2 ID is caip2 and whose namespace is
-// eip155, the only family whose state the codec proves.
-func (h *Host) stateChain(caip2 string) (chain.Config, bool) {
-	if !strings.HasPrefix(caip2, "eip155:") {
+// tokensChain returns the enabled tokens-mode chain whose CAIP-2 ID is caip2, when its namespace is
+// namespace.
+func (h *Host) tokensChain(caip2, namespace string) (chain.Config, bool) {
+	if !strings.HasPrefix(caip2, namespace+":") {
 		return chain.Config{}, false
 	}
 	for _, c := range h.config.Chains {
