@@ -15,7 +15,7 @@ require (
 	github.com/multiformats/go-multiaddr v0.16.1
 	github.com/multiformats/go-multihash v0.3.0
 	github.com/pelletier/go-toml/v2 v2.4.3
-	github.com/shinzonetwork/shinzo-evidence-codec v0.0.0-20261219012523-8f950a97f378
+	github.com/shinzonetwork/shinzo-evidence-codec v0.0.0-20261219021543-a4e81ed00596
 	github.com/shinzonetwork/shinzo-querysig v0.2.0
 	github.com/shinzonetwork/viewbundle-go v0.1.1
 	github.com/sourcenetwork/corelog v0.0.9
