@@ -1,8 +1,10 @@
 package verifier
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -17,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cosmos/btcutil/base58"
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
 	"github.com/decred/dcrd/dcrec/secp256k1/v4/ecdsa"
 	"github.com/ethereum/go-ethereum/common"
@@ -35,6 +38,7 @@ import (
 	"github.com/shinzonetwork/shinzo-evidence-codec/merkle"
 	"github.com/shinzonetwork/shinzo-evidence-codec/rule"
 	"github.com/shinzonetwork/shinzo-evidence-codec/sig"
+	"github.com/shinzonetwork/shinzo-evidence-codec/solana"
 	"github.com/shinzonetwork/shinzo-evidence-codec/statement"
 	"github.com/shinzonetwork/shinzo-host-client/pkg/chain"
 	"github.com/shinzonetwork/shinzo-host-client/pkg/logger"
@@ -423,7 +427,8 @@ func TestRunRetriesAFailedWriteAlone(t *testing.T) {
 }
 
 // A Blob written and read back through ExecRequest comes back as the stored hex, and a
-// Blob that does not decode leaves its document out, in each table.
+// Blob that does not decode leaves its document out, in each table. An Evidence proof that is not
+// set is read as empty.
 func TestDocumentsDecodeBlobs(t *testing.T) {
 	const height = 7
 	ctx := context.Background()
@@ -436,6 +441,8 @@ func TestDocumentsDecodeBlobs(t *testing.T) {
 	for _, blobs := range [][2]string{{"abcd", "ef01"}, {"abc", "ef01"}, {"abcd", "ef0"}} {
 		add(t, n, tokens.Evidence.Name, map[string]any{"blockNumber": height, "asset": usd1, "records": blobs[0], "proof": blobs[1]})
 	}
+	// Solana Evidence has no proof.
+	add(t, n, tokens.Evidence.Name, map[string]any{"blockNumber": height, "asset": usd1, "records": "0102"})
 	for _, proof := range []string{"ef01", "ef0"} {
 		add(t, n, tokens.StateCapture.Name, map[string]any{"blockNumber": height, "asset": usd1, "value": proof, "proof": proof})
 	}
@@ -446,9 +453,13 @@ func TestDocumentsDecodeBlobs(t *testing.T) {
 	docs, err := newVerifier(t, n, chain.Start{}).documents(ctx, height)
 
 	require.NoError(t, err)
+	slices.SortFunc(docs.Evidence, func(a, b rule.Evidence) int { return bytes.Compare(a.Records, b.Records) })
 	require.Equal(t, rule.Documents{
-		Headers:      []rule.Header{{Hash: "0xabcd", Raw: []byte{0xab, 0xcd}}},
-		Evidence:     []rule.Evidence{{Asset: usd1, Records: []byte{0xab, 0xcd}, Proof: []byte{0xef, 0x01}}},
+		Headers: []rule.Header{{Hash: "0xabcd", Raw: []byte{0xab, 0xcd}}},
+		Evidence: []rule.Evidence{
+			{Asset: usd1, Records: []byte{0x01, 0x02}, Proof: []byte{}},
+			{Asset: usd1, Records: []byte{0xab, 0xcd}, Proof: []byte{0xef, 0x01}},
+		},
 		Captures:     []rule.Capture{{Asset: usd1, Value: "ef01", Proof: []byte{0xef, 0x01}}},
 		Attestations: []rule.Attestation{{Signer: "0102", Statement: []byte{0x01, 0x02}}},
 	}, docs)
@@ -534,9 +545,11 @@ func TestRunRepairsOnlyStuckHeights(t *testing.T) {
 
 // A height the rule did not accept waits for documents only while every listed signer's attestation
 // is short of a document or in a group below k, with those groups naming one block and holding
-// fewer than required signers.
+// fewer than required signers, or while its agreed block's parent is above the previous verified
+// block.
 func TestAwaitsDocuments(t *testing.T) {
 	a, b, c := signer(0), signer(1), signer(2)
+	parent := &rule.Block{Number: 100, Hash: "0x" + strings.Repeat("a", 64)}
 	cases := []struct {
 		name    string
 		verdict rule.Verdict
@@ -577,11 +590,16 @@ func TestAwaitsDocuments(t *testing.T) {
 			{Signer: a, Hash: "0xaa", Reason: "a reason from a newer codec"},
 		}}, false},
 		{"two groups have the required signers", rule.Verdict{Reason: rule.ReasonSplit}, false},
-		{"the agreed parent is not the previous verified block", rule.Verdict{Reason: rule.ReasonParent}, false},
+		{"the agreed parent is not the previous verified block", rule.Verdict{Reason: rule.ReasonParent, Block: rule.Block{
+			Number: 101, ParentNumber: 100, ParentHash: "0x" + strings.Repeat("b", 64),
+		}}, false},
+		{"the agreed parent is above the previous verified block", rule.Verdict{Reason: rule.ReasonParent, Block: rule.Block{
+			Number: 105, ParentNumber: 103,
+		}}, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			require.Equal(t, tc.want, awaitsDocuments(tc.verdict, 2))
+			require.Equal(t, tc.want, awaitsDocuments(tc.verdict, parent, 2))
 		})
 	}
 }
@@ -967,5 +985,128 @@ func TestDroppedReason(t *testing.T) {
 		"a reason from a newer codec": DroppedOther,
 	} {
 		require.Equal(t, want, droppedReason(reason), reason)
+	}
+}
+
+// usdt is USDT's mint address on Solana.
+const usdt = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"
+
+// solanaConfig returns a tokens-mode chain on Solana mainnet with two of two listed signers and
+// USDT, whose verification starts at start. Its tables are the test tables, named for Bsc__Mainnet.
+func solanaConfig(start chain.Start) chain.Config {
+	c := tokensConfig(start)
+	c.CAIP2, c.Assets = "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp", []chain.Asset{{ID: usdt}}
+	return c
+}
+
+// newSolanaBlock returns a synthetic Solana block at slot whose parent is the block at parentSlot.
+// A block's hash is made from its slot, so it names its parent's hash. Its statement claims no USDT
+// records, so no Evidence document is needed.
+func newSolanaBlock(t *testing.T, slot, parentSlot uint64) block {
+	t.Helper()
+	hash := func(s uint64) common.Hash { return sha256.Sum256(binary.BigEndian.AppendUint64(nil, s)) }
+	h := solana.Header{Slot: slot, ParentSlot: parentSlot, Hash: hash(slot), ParentHash: hash(parentSlot), Time: 1_797_623_559}
+	raw, err := solana.EncodeHeader(h)
+	require.NoError(t, err)
+	return block{raw: raw, statement: statement.Statement{
+		Chain: "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp", Number: slot, Hash: base58.Encode(h.Hash[:]),
+		ParentHash: base58.Encode(h.ParentHash[:]), ParentNumber: parentSlot, Timestamp: h.Time * 1000,
+		Status: statement.StatusFinalized, Extractor: "test", Filter: statement.FilterSolanaToken, HeaderHash: sha256.Sum256(raw),
+		Claims: []statement.Claim{{Asset: usdt, Root: merkle.Root(nil)}},
+	}}
+}
+
+// On Solana each block after the first is checked at the lowest slot above the last verified block
+// that holds an attestation, so the skipped slots 101 and 102 are passed over.
+func TestRunPassesSkippedSlots(t *testing.T) {
+	n := newVerifierNode(t)
+	b100, b103, b104 := newSolanaBlock(t, 100, 99), newSolanaBlock(t, 103, 100), newSolanaBlock(t, 104, 103)
+	for _, b := range []block{b100, b103, b104} {
+		addAttestedBlock(t, n, b)
+	}
+
+	// The hooks run on the verifier's goroutine; stop waits for them before the test reads these.
+	var verifiedHeights, unverified []uint64
+	v, err := New(n, solanaConfig(chain.Start{Block: 100, Hash: b100.statement.Hash}), tokens, Hooks{
+		Verified:   func(height uint64) { verifiedHeights = append(verifiedHeights, height) },
+		Unverified: func(height uint64) { unverified = append(unverified, height) },
+	})
+	require.NoError(t, err)
+	stop := run(v)
+	defer stop()
+	require.Eventually(t, func() bool { return len(verified(t, n)) == 3 }, 5*retryInterval, 50*time.Millisecond)
+	stop()
+	got := verified(t, n)
+	require.Equal(t, []string{b100.statement.Hash, b103.statement.Hash, b104.statement.Hash}, []string{got[0].Hash, got[1].Hash, got[2].Hash})
+	require.Equal(t, []uint64{100, 103, 104}, verifiedHeights)
+	// The lowest unverified height is the slot after the last verified block.
+	require.Equal(t, []uint64{100, 101, 104, 105}, unverified)
+}
+
+// On Solana a block whose agreed parent is above the last verified block holds the chain while the
+// host lacks that parent: the verifier repairs from the slot after the last verified block, and once
+// the parent arrives it verifies the parent and then the block.
+func TestRunRepairsAMissingParent(t *testing.T) {
+	n := newVerifierNode(t)
+	b100, b103, b105 := newSolanaBlock(t, 100, 99), newSolanaBlock(t, 103, 100), newSolanaBlock(t, 105, 103)
+	addAttestedBlock(t, n, b100)
+	addAttestedBlock(t, n, b105)
+
+	var mu sync.Mutex
+	var repaired [][2]uint64
+	v, err := New(n, solanaConfig(chain.Start{Block: 100, Hash: b100.statement.Hash}), tokens, Hooks{
+		Documents: func(_ context.Context, from, to uint64) (map[string][]string, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			repaired = append(repaired, [2]uint64{from, to})
+			return map[string][]string{}, nil
+		},
+	})
+	require.NoError(t, err)
+	v.repairAfter = 200 * time.Millisecond
+	stop := run(v)
+	defer stop()
+
+	repairs := func() [][2]uint64 {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(repaired)
+	}
+	require.Eventually(t, func() bool { return len(repairs()) > 0 }, 3*retryInterval, 50*time.Millisecond)
+	require.Equal(t, [2]uint64{101, 101 + repairHeights - 1}, repairs()[0])
+	require.Len(t, verified(t, n), 1)
+
+	addAttestedBlock(t, n, b103)
+	require.Eventually(t, func() bool { return len(verified(t, n)) == 3 }, 3*retryInterval, 50*time.Millisecond)
+	got := verified(t, n)
+	require.Equal(t, []string{b103.statement.Hash, b105.statement.Hash}, []string{got[1].Hash, got[2].Hash})
+}
+
+// On Solana the verifier waits for documents while no attestation is held above the last verified
+// block, and checks the first block at start.block alone.
+func TestVerifySolana(t *testing.T) {
+	b100, b103 := newSolanaBlock(t, 100, 99), newSolanaBlock(t, 103, 100)
+	verifiedB100 := &rule.Block{Number: 100, Hash: b100.statement.Hash}
+	cases := []struct {
+		name   string
+		height uint64
+		parent *rule.Block
+		held   []block
+	}{
+		{name: "no attestation above the last verified block", height: 101, parent: verifiedB100, held: []block{b100}},
+		{name: "no attestation at start.block, one above it", height: 100, held: []block{b103}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			n := newVerifierNode(t)
+			for _, b := range tc.held {
+				addAttestedBlock(t, n, b)
+			}
+			v, err := New(n, solanaConfig(chain.Start{Block: 100, Hash: b100.statement.Hash}), tokens, Hooks{})
+			require.NoError(t, err)
+
+			_, _, err = v.verify(t.Context(), tc.height, tc.parent)
+			require.ErrorIs(t, err, errAwaitingDocuments)
+		})
 	}
 }
