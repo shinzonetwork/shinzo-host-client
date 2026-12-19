@@ -290,15 +290,15 @@ func askGeneratorState(ctx context.Context, client *http.Client, base string, re
 // returns each slot's value in decimal by its requested name. A proof that the account is not in the
 // state proves each of its slots zero.
 func provenValues(root common.Hash, address common.Address, names []string, slots []common.Hash, proof []byte) (map[string]string, error) {
+	proven, err := evm.VerifyStorage(root, address, slots, proof)
+	if errors.Is(err, evm.ErrAccountNotInState) {
+		proven, err = slices.Repeat([]*big.Int{new(big.Int)}, len(slots)), nil
+	}
+	if err != nil {
+		return nil, err
+	}
 	values := make(map[string]string, len(slots))
-	for i, slot := range slots {
-		value, err := evm.VerifyStateCapture(root, address, slot, proof)
-		if errors.Is(err, evm.ErrAccountNotInState) {
-			value, err = new(big.Int), nil
-		}
-		if err != nil {
-			return nil, fmt.Errorf("slot %s: %w", names[i], err)
-		}
+	for i, value := range proven {
 		values[names[i]] = value.String()
 	}
 	return values, nil
