@@ -88,6 +88,20 @@ func TestBalancesHandler(t *testing.T) {
 		widest.Accounts[i].Balance, widest.Accounts[i].Frozen = widest.Supply, true
 	}
 
+	const (
+		solanaCAIP2 = "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"
+		solanaToken = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"
+	)
+	solanaAsked := []string{"Ck8X63CQXsM8qBGrWk9H1kuBsrELE48biaPJjGce1ZbT", "8hnVkd24Gp7s1QYVPBQSayS4uLokKEj1Uq6NFjk6PibK"}
+	solanaRead := read(solanaAsked...)
+	solanaRead.Chain, solanaRead.Token = solanaCAIP2, solanaToken
+	solanaRead.Authorities = []statement.Authority{
+		{Role: statement.RoleFreezeAuthority, Address: "Q6XprfkF8RQQKoQVG33xT88H7wi8Uk1B1CC7YAs69Gi"},
+		{Role: statement.RoleMintAuthority, Address: "Q6XprfkF8RQQKoQVG33xT88H7wi8Uk1B1CC7YAs69Gi"},
+	}
+	solanaRead.Number, solanaRead.Hash, solanaRead.ParentHash = 483233442, "5KmzsWBXEiHqRgrHLT7p8EjW5BuUoYzEMdXTwp8fvoim", "3GzjCckVcPwYaypv29923HTZ5Z7JKtkWjFkF7RpdhowC"
+	solanaHonest := sign(keys[0], solanaRead)
+
 	type answer struct {
 		status int
 		body   any // written as JSON, or as is when []byte
@@ -128,6 +142,12 @@ func TestBalancesHandler(t *testing.T) {
 		{name: "an account in upper case", accounts: []string{strings.ToUpper("00000000000000000000000000000000000000ab")}, answers: []answer{ok(honest)}, wantStatus: http.StatusBadRequest},
 		{name: "an account twice", accounts: []string{asked[0], asked[1], asked[0]}, answers: []answer{ok(honest)}, wantStatus: http.StatusBadRequest},
 		{name: "more accounts than a generator reads", accounts: append(slices.Clone(largest), fmt.Sprintf("%040x", maxBalanceAccounts+1)), answers: []answer{ok(honest)}, wantStatus: http.StatusBadRequest},
+		{name: "a solana chain", chain: solanaCAIP2, token: solanaToken, accounts: solanaAsked, answers: []answer{ok(solanaHonest)}, wantStatus: http.StatusOK, want: []signedBalances{solanaHonest}},
+		{name: "a tron token on a solana chain", chain: solanaCAIP2, accounts: solanaAsked, answers: []answer{ok(solanaHonest)}, wantStatus: http.StatusBadRequest},
+		{name: "a tron account on a solana chain", chain: solanaCAIP2, token: solanaToken, answers: []answer{ok(solanaHonest)}, wantStatus: http.StatusBadRequest},
+		// 31 ones decode to 31 zero bytes.
+		{name: "a solana account of 31 bytes", chain: solanaCAIP2, token: solanaToken, accounts: []string{strings.Repeat("1", 31)}, answers: []answer{ok(solanaHonest)}, wantStatus: http.StatusBadRequest},
+		{name: "a solana account on a tron chain", accounts: solanaAsked[:1], answers: []answer{ok(honest)}, wantStatus: http.StatusBadRequest},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

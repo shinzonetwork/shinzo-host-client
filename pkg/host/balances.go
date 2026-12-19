@@ -12,8 +12,10 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strings"
 	"sync"
 
+	"github.com/cosmos/btcutil/base58"
 	"github.com/shinzonetwork/shinzo-evidence-codec/sig"
 	"github.com/shinzonetwork/shinzo-evidence-codec/statement"
 
@@ -28,7 +30,7 @@ const (
 
 	// maxBalanceAccounts is the most accounts a generator reads in one request. A larger read is
 	// refused here instead of by every generator.
-	maxBalanceAccounts = 100
+	maxBalanceAccounts = 99
 
 	// maxBalancesAnswerBytes caps a generator's balances answer, with room over the answer to a read of
 	// maxBalanceAccounts accounts.
@@ -36,8 +38,8 @@ const (
 )
 
 var (
-	errBalancesChain      = errors.New("chain is not a tokens-mode tron chain this host serves")
-	errBalancesAddress    = errors.New("token and accounts must be 40 lower-case hex digits")
+	errBalancesChain      = errors.New("chain is not a tokens-mode tron or solana chain this host serves")
+	errBalancesAddress    = errors.New("token and accounts must be 40 lower-case hex digits on tron, 32 bytes in base58 on solana")
 	errBalancesAccounts   = errors.New("accounts must name each account once, up to the most a generator reads")
 	errBalancesRefused    = errors.New("the generator refused the balances request")
 	errBalancesInvalid    = errors.New("the generator found the request invalid")
@@ -50,8 +52,8 @@ var (
 // tronAddressPattern is how balance statements write a Tron address.
 var tronAddressPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
-// balancesRequest asks for a listed token's supply, owner and the balances of accounts on a
-// tokens-mode Tron chain.
+// balancesRequest asks for a listed token's supply, the accounts with authority over it and the
+// balances of accounts on a tokens-mode Tron or Solana chain.
 type balancesRequest struct {
 	Chain    string   `json:"chain"`
 	Token    string   `json:"token"`
@@ -145,15 +147,16 @@ func (h *Host) serveBalances(w http.ResponseWriter, r *http.Request, client *htt
 
 // checkBalancesRequest returns the chain req names, or why req cannot be served.
 func (h *Host) checkBalancesRequest(req balancesRequest) (chain.Config, error) {
-	c, ok := h.tokensChain(req.Chain, "tron")
+	c, ok := h.tokensChain(req.Chain, "tron", "solana")
 	if !ok {
 		return chain.Config{}, fmt.Errorf("%w: %q", errBalancesChain, req.Chain)
 	}
-	if !tronAddressPattern.MatchString(req.Token) {
+	namespace, _, _ := strings.Cut(c.CAIP2, ":")
+	if !isStatementAddress(namespace, req.Token) {
 		return chain.Config{}, fmt.Errorf("%w: %q", errBalancesAddress, req.Token)
 	}
 	for _, account := range req.Accounts {
-		if !tronAddressPattern.MatchString(account) {
+		if !isStatementAddress(namespace, account) {
 			return chain.Config{}, fmt.Errorf("%w: %q", errBalancesAddress, account)
 		}
 	}
@@ -162,6 +165,18 @@ func (h *Host) checkBalancesRequest(req balancesRequest) (chain.Config, error) {
 		return chain.Config{}, fmt.Errorf("%w: up to %d", errBalancesAccounts, maxBalanceAccounts)
 	}
 	return c, nil
+}
+
+// isStatementAddress reports whether address is written as balance statements write addresses on a
+// chain of namespace.
+func isStatementAddress(namespace, address string) bool {
+	switch namespace {
+	case "tron":
+		return tronAddressPattern.MatchString(address)
+	case "solana":
+		return len(base58.Decode(address)) == 32 //nolint:mnd // a Solana address is 32 bytes
+	}
+	return false
 }
 
 // askGeneratorBalances asks the generator whose HTTP API is at base for a read. A refusal of the

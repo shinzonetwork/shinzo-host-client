@@ -89,9 +89,9 @@ type generatorStateAnswer struct {
 }
 
 // StateHandler serves the reads of the host's enabled tokens-mode chains: POST /api/v1/state on
-// eip155 chains, and POST /api/v1/balances on tron chains. Nothing is stored. A read arriving while
-// maxConcurrentStateReads are being served is refused with 503, a body over maxStateRequestBytes is
-// refused, and each read is given stateTimeout.
+// eip155 chains, and POST /api/v1/balances on tron and solana chains. Nothing is stored. A read
+// arriving while maxConcurrentStateReads are being served is refused with 503, a body over
+// maxStateRequestBytes is refused, and each read is given stateTimeout.
 func (h *Host) StateHandler() http.Handler {
 	client := schema.NewSchemaHTTPClient(h.config.Schema)
 	serving := make(chan struct{}, maxConcurrentStateReads)
@@ -197,9 +197,9 @@ func (h *Host) checkStateRequest(req stateRequest) (chain.Config, common.Address
 }
 
 // tokensChain returns the enabled tokens-mode chain whose CAIP-2 ID is caip2, when its namespace is
-// namespace.
-func (h *Host) tokensChain(caip2, namespace string) (chain.Config, bool) {
-	if !strings.HasPrefix(caip2, namespace+":") {
+// one of namespaces.
+func (h *Host) tokensChain(caip2 string, namespaces ...string) (chain.Config, bool) {
+	if namespace, _, _ := strings.Cut(caip2, ":"); !slices.Contains(namespaces, namespace) {
 		return chain.Config{}, false
 	}
 	for _, c := range h.config.Chains {
