@@ -24,9 +24,10 @@ import (
 
 // A balances read asks every generator of the chain at once and answers with all of their reads, in
 // the order of the chain's generators, when each is signed by one of the chain's signers and reads
-// the chain, token and accounts asked for. Any other answer fails the read with 502, or with 422 when
-// a generator's node ran out of CPU time. A request this host cannot serve is refused with 400
-// without asking a generator.
+// the chain, token and accounts asked for. Any other answer fails the read with 502, with 422 when a
+// generator's node ran out of CPU time, or with 400 and a generator's reason when every generator
+// found the request invalid. A request this host cannot serve is refused with 400 without asking a
+// generator.
 func TestBalancesHandler(t *testing.T) {
 	t.Parallel()
 	const (
@@ -94,6 +95,7 @@ func TestBalancesHandler(t *testing.T) {
 	ok := func(b signedBalances) answer { return answer{http.StatusOK, b} }
 	down := answer{http.StatusServiceUnavailable, nil}
 	cpuTimeout := answer{http.StatusUnprocessableEntity, nil}
+	invalid := answer{http.StatusBadRequest, map[string]string{"error": "bad_request", "message": "account cannot hold the token"}}
 	cases := []struct {
 		name       string
 		chain      string   // the chain's and the request's, caip2 when empty
@@ -103,6 +105,7 @@ func TestBalancesHandler(t *testing.T) {
 		answers    []answer // one generator each
 		wantStatus int
 		want       []signedBalances
+		wantReason string // in the 400 answer when every generator found the request invalid
 	}{
 		{name: "every generator's read verifies", answers: []answer{ok(honest), ok(sign(keys[1], read(asked...)))}, wantStatus: http.StatusOK, want: []signedBalances{honest, sign(keys[1], read(asked...))}},
 		{name: "the largest read", accounts: largest, answers: []answer{ok(sign(keys[0], widest))}, wantStatus: http.StatusOK, want: []signedBalances{sign(keys[0], widest)}},
@@ -117,6 +120,8 @@ func TestBalancesHandler(t *testing.T) {
 		{name: "a node out of CPU time", answers: []answer{ok(honest), cpuTimeout}, wantStatus: http.StatusUnprocessableEntity},
 		{name: "a generator down and a node out of CPU time", answers: []answer{down, cpuTimeout}, wantStatus: http.StatusUnprocessableEntity},
 		{name: "a node out of CPU time and a generator down", answers: []answer{cpuTimeout, down}, wantStatus: http.StatusUnprocessableEntity},
+		{name: "every generator finds the request invalid", answers: []answer{invalid, invalid}, wantStatus: http.StatusBadRequest, wantReason: "account cannot hold the token"},
+		{name: "a generator finds the request invalid and another reads it", answers: []answer{ok(honest), invalid}, wantStatus: http.StatusBadGateway},
 		{name: "an eip155 chain", chain: "eip155:1", answers: []answer{ok(honest)}, wantStatus: http.StatusBadRequest},
 		{name: "a tron chain this host does not serve", disabled: true, answers: []answer{ok(honest)}, wantStatus: http.StatusBadRequest},
 		{name: "a token written with 0x", token: "0x" + token, answers: []answer{ok(honest)}, wantStatus: http.StatusBadRequest},
@@ -176,11 +181,12 @@ func TestBalancesHandler(t *testing.T) {
 			h.StateHandler().ServeHTTP(w, httptest.NewRequest(http.MethodPost, balancesEndpoint, bytes.NewReader(body)))
 
 			require.Equal(t, tc.wantStatus, w.Code, w.Body.String())
-			if tc.wantStatus == http.StatusBadRequest {
+			if tc.wantStatus == http.StatusBadRequest && tc.wantReason == "" {
 				require.Zero(t, requests.Load())
 				return
 			}
 			require.Equal(t, int32(len(tc.answers)), requests.Load(), "every generator is asked")
+			require.Contains(t, w.Body.String(), tc.wantReason)
 			if tc.wantStatus != http.StatusOK {
 				return
 			}
