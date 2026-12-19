@@ -40,6 +40,7 @@ var (
 	errBalancesAddress    = errors.New("token and accounts must be 40 lower-case hex digits")
 	errBalancesAccounts   = errors.New("accounts must name each account once, up to the most a generator reads")
 	errBalancesRefused    = errors.New("the generator refused the balances request")
+	errBalancesInvalid    = errors.New("the generator found the request invalid")
 	errBalancesCPUTimeout = errors.New("the generator's node stopped the read at its CPU time limit")
 	errBalancesTooLarge   = errors.New("the generator's balances answer is too large")
 	errBalancesSigner     = errors.New("the read is not signed by one of the chain's signers")
@@ -80,8 +81,9 @@ type balancesAnswer struct {
 // serveBalances asks every generator of the chain for the read at once and answers with all of their
 // reads, each signed by one of the chain's signers and naming the chain, the token and the accounts
 // asked for. Each generator reads at its own node's newest final block. When any generator fails, so
-// does the read: with 422 when a generator's node stopped it at its CPU time limit, which fewer
-// accounts at a time can avoid, and with 502 otherwise.
+// does the read: with 400 and the first generator's reason when every generator found the request
+// invalid, with 422 when a generator's node stopped it at its CPU time limit, which fewer accounts at
+// a time can avoid, and with 502 otherwise.
 func (h *Host) serveBalances(w http.ResponseWriter, r *http.Request, client *http.Client) {
 	var req balancesRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -109,19 +111,28 @@ func (h *Host) serveBalances(w http.ResponseWriter, r *http.Request, client *htt
 	wg.Wait()
 
 	status := http.StatusOK
+	invalid := 0
 	for i, err := range errs {
 		if err == nil {
 			continue
 		}
 		logger.Sugar.Warnf("Generator %s did not answer a balances read of %d accounts of token %s: %v (chain: %s)",
 			c.Generators[i].URL, len(req.Accounts), req.Token, err, c.Prefix)
+		if errors.Is(err, errBalancesInvalid) {
+			invalid++
+		}
 		if errors.Is(err, errBalancesCPUTimeout) {
 			status = http.StatusUnprocessableEntity
 		} else if status == http.StatusOK {
 			status = http.StatusBadGateway
 		}
 	}
+	if invalid > 0 && invalid == len(errs) {
+		status = http.StatusBadRequest
+	}
 	switch status {
+	case http.StatusBadRequest:
+		http.Error(w, errs[0].Error(), status)
 	case http.StatusUnprocessableEntity:
 		http.Error(w, "a generator's node stopped the read at its CPU time limit, read fewer accounts at a time", status)
 	case http.StatusBadGateway:
@@ -153,9 +164,10 @@ func (h *Host) checkBalancesRequest(req balancesRequest) (chain.Config, error) {
 	return c, nil
 }
 
-// askGeneratorBalances asks the generator whose HTTP API is at base for a read. A refusal for the
-// node's CPU time limit returns errBalancesCPUTimeout, and an answer over maxBalancesAnswerBytes
-// returns errBalancesTooLarge.
+// askGeneratorBalances asks the generator whose HTTP API is at base for a read. A refusal of the
+// request as invalid returns errBalancesInvalid with the generator's reason, a refusal for the node's
+// CPU time limit returns errBalancesCPUTimeout, and an answer over maxBalancesAnswerBytes returns
+// errBalancesTooLarge.
 func askGeneratorBalances(ctx context.Context, client *http.Client, base string, req generatorBalancesRequest) (signedBalances, error) {
 	endpoint, err := url.JoinPath(base, balancesEndpoint)
 	if err != nil {
@@ -177,6 +189,14 @@ func askGeneratorBalances(ctx context.Context, client *http.Client, base string,
 	defer func() { _ = resp.Body.Close() }()
 	switch resp.StatusCode {
 	case http.StatusOK:
+	case http.StatusBadRequest:
+		var refusal struct {
+			Message string `json:"message"`
+		}
+		if err := json.NewDecoder(io.LimitReader(resp.Body, maxBalancesAnswerBytes)).Decode(&refusal); err != nil {
+			return signedBalances{}, fmt.Errorf("%w: read the reason: %w", errBalancesInvalid, err)
+		}
+		return signedBalances{}, fmt.Errorf("%w: %s", errBalancesInvalid, refusal.Message)
 	case http.StatusUnprocessableEntity:
 		return signedBalances{}, errBalancesCPUTimeout
 	default:
