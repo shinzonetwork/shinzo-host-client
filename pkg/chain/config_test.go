@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cosmos/btcutil/base58"
 	"github.com/shinzonetwork/shinzo-evidence-codec/rule"
 	"github.com/stretchr/testify/require"
 )
@@ -28,6 +29,10 @@ func TestValidate(t *testing.T) {
 	unprefixedStartHash.Start.Hash = strings.Repeat("ab", 32)
 	shortStartHash := tokens(EthereumMainnet, "eip155:1")
 	shortStartHash.Start.Hash = "0x01"
+	// A Solana chain's start.hash is base58.
+	hexSolanaStartHash := tokens("Solana__Mainnet", "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp")
+	shortSolanaStartHash := tokens("Solana__Mainnet", "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp")
+	shortSolanaStartHash.Start.Hash = base58.Encode(make([]byte, 31))
 	cases := []struct {
 		desc    string
 		chains  []Config
@@ -84,6 +89,8 @@ func TestValidate(t *testing.T) {
 		{"tokens mode with an upper-case start hash", []Config{upperStartHash}, ErrInvalidStartHash},
 		{"tokens mode with a start hash without 0x", []Config{unprefixedStartHash}, ErrInvalidStartHash},
 		{"tokens mode with a short start hash", []Config{shortStartHash}, ErrInvalidStartHash},
+		{"tokens mode on Solana with a hex start hash", []Config{hexSolanaStartHash}, ErrInvalidStartHash},
+		{"tokens mode on Solana with a start hash one byte short", []Config{shortSolanaStartHash}, ErrInvalidStartHash},
 		{"two chains with one caip2", []Config{tokens(EthereumMainnet, "eip155:1"), tokens("Bsc__Mainnet", "eip155:1")}, ErrDuplicateCAIP2},
 	}
 
@@ -105,9 +112,12 @@ func TestRuleConfigFamilies(t *testing.T) {
 			Start:   Start{Block: 100, Hash: "0x" + strings.Repeat("ab", 32)},
 		}
 	}
+	solana := config("Solana__Mainnet", "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp", Asset{ID: "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"})
+	solana.Start.Hash = "4jzCJuyrm2gzvW8J794boQqb612wuREgoZU2zfuGWtvk"
 	chains := []Config{
 		config(EthereumMainnet, "eip155:1", Asset{ID: "8d0d000ee44948fc98c9b98a4fa4921476f08b0d", SupplySlot: "0x35"}),
 		config("Tron__Mainnet", "tron:728126428", Asset{ID: "a614f803b6fd780986a42c78ec9c7f77e6ded13c"}),
+		solana,
 	}
 	require.NoError(t, Validate(chains))
 	for _, c := range chains {

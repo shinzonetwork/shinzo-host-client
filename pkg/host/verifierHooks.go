@@ -16,19 +16,19 @@ func (h *Host) verifierHooks(c chain.Config, client *http.Client) verifier.Hooks
 	return verifier.Hooks{
 		Verified: func(height uint64) {
 			if m != nil {
-				verified := int64(height) //nolint:gosec // the verifier's heights count up by one from the int64 start.block
+				verified := int64(height) //nolint:gosec // the verifier's heights are block heights from the int64 start.block up
 				m.UpdateCurrentBlock(verified)
 				m.RecordVerified(verified)
 			}
 		},
 		Unverified: func(height uint64) {
 			if floor := h.floors[c.Prefix]; floor != nil {
-				floor.Raise(int64(height)) //nolint:gosec // the verifier's heights count up by one from the int64 start.block
+				floor.Raise(int64(height)) //nolint:gosec // the verifier's heights are block heights from the int64 start.block up
 			}
 		},
 		Held: func(height uint64) {
 			if m != nil {
-				m.RecordHeld(int64(height), time.Now()) //nolint:gosec // the verifier's heights count up by one from the int64 start.block
+				m.RecordHeld(int64(height), time.Now()) //nolint:gosec // the verifier's heights are block heights from the int64 start.block up
 			}
 		},
 		Dropped: func(reason string) {
