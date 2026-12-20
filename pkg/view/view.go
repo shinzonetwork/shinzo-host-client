@@ -14,9 +14,9 @@ import (
 	"strings"
 	"time"
 
+	node "github.com/shinzonetwork/shinzo-host-client/pkg/defrasdk"
 	"github.com/shinzonetwork/shinzo-host-client/pkg/logger"
 	"github.com/shinzonetwork/viewbundle-go"
-	node "github.com/sourcenetwork/defradb-go-sdk"
 	"github.com/sourcenetwork/defradb/client"
 	"github.com/sourcenetwork/defradb/client/options"
 	"github.com/sourcenetwork/lens/host-go/config/model"

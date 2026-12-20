@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"github.com/shinzonetwork/shinzo-host-client/pkg/defradb"
-	node "github.com/sourcenetwork/defradb-go-sdk"
+	node "github.com/shinzonetwork/shinzo-host-client/pkg/defrasdk"
 	defraclient "github.com/sourcenetwork/defradb/client"
 	"github.com/stretchr/testify/require"
 )

@@ -3,7 +3,7 @@ package defradb
 import (
 	"context"
 
-	node "github.com/sourcenetwork/defradb-go-sdk"
+	node "github.com/shinzonetwork/shinzo-host-client/pkg/defrasdk"
 )
 
 // RetentionRule gives a collection's block height field and the floor below which its replicated

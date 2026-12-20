@@ -13,8 +13,8 @@ import (
 
 	libp2pcrypto "github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/shinzonetwork/shinzo-host-client/pkg/defracontext"
+	node "github.com/shinzonetwork/shinzo-host-client/pkg/defrasdk"
 	"github.com/shinzonetwork/shinzo-host-client/pkg/logger"
-	node "github.com/sourcenetwork/defradb-go-sdk"
 	"github.com/sourcenetwork/defradb/acp/identity"
 	"github.com/sourcenetwork/defradb/client"
 	"github.com/sourcenetwork/defradb/client/options"

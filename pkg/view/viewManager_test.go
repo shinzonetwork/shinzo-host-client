@@ -6,9 +6,9 @@ import (
 
 	"github.com/shinzonetwork/shinzo-host-client/pkg/chain"
 	"github.com/shinzonetwork/shinzo-host-client/pkg/defradb"
+	node "github.com/shinzonetwork/shinzo-host-client/pkg/defrasdk"
 	"github.com/shinzonetwork/shinzo-host-client/pkg/server"
 	"github.com/shinzonetwork/viewbundle-go"
-	node "github.com/sourcenetwork/defradb-go-sdk"
 	"github.com/stretchr/testify/require"
 )
 

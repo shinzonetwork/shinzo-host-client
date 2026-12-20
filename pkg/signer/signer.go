@@ -9,7 +9,7 @@ import (
 	"strings"
 
 	"github.com/shinzonetwork/shinzo-host-client/pkg/defradb"
-	node "github.com/sourcenetwork/defradb-go-sdk"
+	node "github.com/shinzonetwork/shinzo-host-client/pkg/defrasdk"
 	"github.com/sourcenetwork/defradb/acp/identity"
 	"github.com/sourcenetwork/defradb/crypto"
 )

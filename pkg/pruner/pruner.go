@@ -17,8 +17,8 @@ import (
 	"time"
 
 	"github.com/shinzonetwork/shinzo-host-client/pkg/chain"
+	node "github.com/shinzonetwork/shinzo-host-client/pkg/defrasdk"
 	"github.com/shinzonetwork/shinzo-host-client/pkg/logger"
-	node "github.com/sourcenetwork/defradb-go-sdk"
 	"github.com/sourcenetwork/defradb/client"
 )
 

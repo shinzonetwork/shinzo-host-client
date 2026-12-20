@@ -12,9 +12,9 @@ import (
 	attestationService "github.com/shinzonetwork/shinzo-host-client/pkg/attestation"
 	"github.com/shinzonetwork/shinzo-host-client/pkg/chain"
 	"github.com/shinzonetwork/shinzo-host-client/pkg/constants"
+	node "github.com/shinzonetwork/shinzo-host-client/pkg/defrasdk"
 	"github.com/shinzonetwork/shinzo-host-client/pkg/logger"
 	"github.com/shinzonetwork/shinzo-host-client/pkg/snapshot"
-	node "github.com/sourcenetwork/defradb-go-sdk"
 
 	hostConfig "github.com/shinzonetwork/shinzo-host-client/config"
 )

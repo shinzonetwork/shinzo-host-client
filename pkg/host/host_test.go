@@ -1,6 +1,7 @@
 package host
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -32,6 +33,7 @@ import (
 	"github.com/shinzonetwork/shinzo-host-client/config"
 	"github.com/shinzonetwork/shinzo-host-client/pkg/chain"
 	"github.com/shinzonetwork/shinzo-host-client/pkg/defradb"
+	node "github.com/shinzonetwork/shinzo-host-client/pkg/defrasdk"
 	"github.com/shinzonetwork/shinzo-host-client/pkg/logger"
 	"github.com/shinzonetwork/shinzo-host-client/pkg/pruner"
 	localschema "github.com/shinzonetwork/shinzo-host-client/pkg/schema"
@@ -39,9 +41,7 @@ import (
 	"github.com/shinzonetwork/shinzo-host-client/pkg/shinzohub"
 	"github.com/shinzonetwork/shinzo-host-client/pkg/view"
 	"github.com/shinzonetwork/viewbundle-go"
-	node "github.com/sourcenetwork/defradb-go-sdk"
 	"github.com/sourcenetwork/defradb/client"
-	defradbHttp "github.com/sourcenetwork/defradb/http"
 	"github.com/stretchr/testify/require"
 )
 
@@ -2063,10 +2063,17 @@ func TestStartHosting_ServesAPIAfterTables(t *testing.T) {
 		require.NoError(t, h.Close(ctx))
 	})
 
-	api, err := defradbHttp.NewClient(apiAddr)
+	body, err := json.Marshal(map[string]string{"query": "{ " + testCollections.Block.Name + " { __typename } }"})
 	require.NoError(t, err)
-	result := api.ExecRequest(context.Background(), "{ "+testCollections.Block.Name+" { __typename } }")
-	require.Empty(t, result.GQL.Errors)
+	resp, err := http.Post("http://"+apiAddr+node.GraphQLPath, "application/json", bytes.NewReader(body))
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	var result struct {
+		Errors []any `json:"errors"`
+	}
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&result))
+	require.Empty(t, result.Errors)
 }
 
 // A tokens-mode chain started through StartHosting verifies its consecutive signed heights from

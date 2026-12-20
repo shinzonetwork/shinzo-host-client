@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	node "github.com/sourcenetwork/defradb-go-sdk"
+	node "github.com/shinzonetwork/shinzo-host-client/pkg/defrasdk"
 )
 
 // PostMutation executes a GraphQL mutation against the DefraDB node and unmarshals the result into type T.

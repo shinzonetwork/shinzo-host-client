@@ -6,8 +6,8 @@ import (
 	"sync"
 
 	gocid "github.com/ipfs/go-cid"
+	node "github.com/shinzonetwork/shinzo-host-client/pkg/defrasdk"
 	"github.com/shinzonetwork/shinzo-host-client/pkg/logger"
-	node "github.com/sourcenetwork/defradb-go-sdk"
 	"github.com/sourcenetwork/defradb/crypto"
 )
 

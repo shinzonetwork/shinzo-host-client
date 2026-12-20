@@ -4,7 +4,7 @@ import (
 	"fmt"
 
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
-	node "github.com/sourcenetwork/defradb-go-sdk"
+	node "github.com/shinzonetwork/shinzo-host-client/pkg/defrasdk"
 	defracrypto "github.com/sourcenetwork/defradb/crypto"
 
 	"github.com/shinzonetwork/shinzo-host-client/pkg/defradb"

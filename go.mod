@@ -19,7 +19,7 @@ require (
 	github.com/shinzonetwork/viewbundle-go v0.1.1
 	github.com/sourcenetwork/corelog v0.0.9
 	github.com/sourcenetwork/defradb v1.2.0
-	github.com/sourcenetwork/defradb-go-sdk v0.0.0-20261220200857-f784eeafe5ec
+	github.com/sourcenetwork/defradb-go-sdk v0.0.0-20261209175840-26a3c60866b7
 	github.com/sourcenetwork/immutable v0.3.0
 	github.com/sourcenetwork/lens/host-go v0.11.0
 	github.com/spf13/cobra v1.10.2
@@ -451,5 +451,3 @@ require (
 replace github.com/sourcenetwork/go-libp2p-pubsub-rpc => github.com/shinzonetwork/go-libp2p-pubsub-rpc v0.0.18-0.20261101190910-58ca2540d06f
 
 replace github.com/dgraph-io/badger/v4 => github.com/shinzonetwork/badger/v4 v4.9.7-0.20261119170544-dafc7e78f1b5
-
-replace github.com/sourcenetwork/defradb-go-sdk => github.com/reecepbcups/defradb-go-sdk v0.0.0-20261220200857-f784eeafe5ec

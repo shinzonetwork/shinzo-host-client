@@ -23,6 +23,7 @@ import (
 	"github.com/shinzonetwork/shinzo-host-client/pkg/attestation"
 	"github.com/shinzonetwork/shinzo-host-client/pkg/chain"
 	"github.com/shinzonetwork/shinzo-host-client/pkg/defradb"
+	node "github.com/shinzonetwork/shinzo-host-client/pkg/defrasdk"
 	"github.com/shinzonetwork/shinzo-host-client/pkg/logger"
 	playgroundserver "github.com/shinzonetwork/shinzo-host-client/pkg/playground"
 	"github.com/shinzonetwork/shinzo-host-client/pkg/pruner"
@@ -33,11 +34,9 @@ import (
 	"github.com/shinzonetwork/shinzo-host-client/pkg/verifier"
 	"github.com/shinzonetwork/shinzo-host-client/pkg/view"
 	"github.com/sourcenetwork/corelog"
-	node "github.com/sourcenetwork/defradb-go-sdk"
 	"github.com/sourcenetwork/defradb/client"
 	"github.com/sourcenetwork/defradb/client/options"
 	"github.com/sourcenetwork/defradb/event"
-	defradbHttp "github.com/sourcenetwork/defradb/http"
 )
 
 // parseTimeoutOrDefault parses a duration string or returns a default value.
@@ -155,13 +154,12 @@ type Host struct {
 
 	webhookCleanupFunction func()
 	LensRegistryPath       string
-	processingCancel       context.CancelFunc   // For canceling the event processing goroutine
-	listenerDone           <-chan struct{}      // Closed once the attestation listener has stopped
-	playgroundServer       *http.Server         // Playground HTTP server (if enabled)
-	apiServer              *defradbHttp.Server  // Serves DefraDB's API, wrapped in the ACP middleware when it is enabled
-	apiHandler             *defradbHttp.Handler // DefraDB's API handler that apiServer serves
-	acpMiddleware          *acp.Middleware      // Billing gate; drained on Close so in-flight records are not lost
-	config                 *config.Config       // Host configuration including StartHeight
+	processingCancel       context.CancelFunc // For canceling the event processing goroutine
+	listenerDone           <-chan struct{}    // Closed once the attestation listener has stopped
+	playgroundServer       *http.Server       // Playground HTTP server (if enabled)
+	apiServer              *http.Server       // Serves the GraphQL API, wrapped in the ACP middleware when it is enabled
+	acpMiddleware          *acp.Middleware    // Billing gate; drained on Close so in-flight records are not lost
+	config                 *config.Config     // Host configuration including StartHeight
 
 	// VIEW MANAGEMENT SYSTEM: Handle lens transformations and view lifecycle
 	viewManager *view.Manager // Manages view lifecycle and processing
@@ -396,11 +394,8 @@ func StartHostingWithEventSubscription(cfg *config.Config) (*Host, error) { //no
 		return nil, fmt.Errorf("refuse views on unserved chains: %w", err)
 	}
 
-	apiHandler, err := defradbHttp.NewHandler(defraNode.DB, defraNode.Options())
-	if err != nil {
-		return nil, fmt.Errorf("defradb handler: %w", err)
-	}
-	var handler http.Handler = apiHandler
+	apiHandler := defraNode.DB.Handler()
+	var handler = apiHandler
 	var acpMiddleware *acp.Middleware
 	if acpCfg.Enabled {
 		acpMiddleware, err = newACPMiddleware(acpCfg, internalCfg, cfg.Shinzo.HubBaseURL, defraNode, viewManager, viewAttesters(viewManager, attesters))
@@ -460,7 +455,6 @@ func StartHostingWithEventSubscription(cfg *config.Config) (*Host, error) { //no
 
 	newHost.viewManager = viewManager
 	newHost.apiServer = apiServer
-	newHost.apiHandler = apiHandler
 	newHost.acpMiddleware = acpMiddleware
 	newHost.playgroundServer = playgroundServer
 
@@ -765,12 +759,12 @@ func (h *Host) SignMessages(message string) (server.DefraPKRegistration, server.
 	}
 
 	return server.DefraPKRegistration{
-		PublicKey:   nodePubKey,
-		SignedPKMsg: signedMsg,
-	}, server.PeerIDRegistration{
-		PeerID:        peerPubKey,
-		SignedPeerMsg: peerSignedMsg,
-	}, nil
+			PublicKey:   nodePubKey,
+			SignedPKMsg: signedMsg,
+		}, server.PeerIDRegistration{
+			PeerID:        peerPubKey,
+			SignedPeerMsg: peerSignedMsg,
+		}, nil
 }
 
 // GetNodePublicKey retrieves the public key of the DefraDB node using the signer package. This is used for attestation registration and verification.
@@ -867,10 +861,6 @@ func (h *Host) Close(ctx context.Context) error {
 			fmt.Printf("Error shutting down API server: %v\n", err)
 		}
 	}
-	// DefraDB's Close closes only an API handler it created itself.
-	if h.apiHandler != nil {
-		h.apiHandler.Close()
-	}
 
 	// The server no longer accepts requests, so drain the service records it
 	// already spawned before exit; they post to the accounting service, not defradb.
@@ -944,7 +934,7 @@ func newACPMiddleware(
 // startAPIServer serves handler on defraURL, points defraNode.APIURL at the bound address, and
 // waits for the server to answer a health check before returning. Caller shuts the returned server
 // down via Host.Close.
-func startAPIServer(ctx context.Context, handler http.Handler, defraURL string, defraNode *node.Node) (*defradbHttp.Server, error) {
+func startAPIServer(ctx context.Context, handler http.Handler, defraURL string, defraNode *node.Node) (*http.Server, error) {
 	// Bind on host:port. Loopback hosts (localhost, 127.0.0.1, ::1) are
 	// promoted to 0.0.0.0 so the same listener accepts both external
 	// connections and in-process loopback calls (e.g. healthcheck probes).
@@ -955,39 +945,50 @@ func startAPIServer(ctx context.Context, handler http.Handler, defraURL string, 
 	if host == "" || host == "localhost" || host == "127.0.0.1" || host == "::1" {
 		host = "0.0.0.0"
 	}
-	listenAddr := net.JoinHostPort(host, port)
-
-	server, err := defradbHttp.NewServer(handler, options.NodeHTTP().SetAddress(listenAddr))
+	listener, err := net.Listen("tcp", net.JoinHostPort(host, port))
 	if err != nil {
-		return nil, fmt.Errorf("defradb server: %w", err)
-	}
-	if err := server.SetListener(); err != nil {
 		return nil, fmt.Errorf("listener: %w", err)
 	}
-
+	server := &http.Server{Handler: handler, ReadHeaderTimeout: apiReadHeaderTimeout}
 	go func() {
-		if err := server.Serve(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logger.Sugar.Errorf("API server stopped: %v", err)
 		}
 	}()
 
-	defraNode.APIURL = server.Address()
+	defraNode.APIURL = "http://" + listener.Addr().String()
 
-	healthCtx, cancel := context.WithTimeout(ctx, apiHealthCheckTimeout)
-	defer cancel()
-
-	healthClient, err := defradbHttp.NewClient(server.Address())
-	if err != nil {
-		_ = server.Shutdown(ctx)
-		return nil, fmt.Errorf("health client: %w", err)
-	}
-	if err := healthClient.HealthCheck(healthCtx); err != nil {
+	if err := checkAPIHealth(ctx, defraNode.APIURL); err != nil {
 		_ = server.Shutdown(ctx)
 		return nil, fmt.Errorf("health check: %w", err)
 	}
-
 	return server, nil
 }
+
+// checkAPIHealth waits for the API server at apiURL to answer its health check.
+func checkAPIHealth(ctx context.Context, apiURL string) error {
+	ctx, cancel := context.WithTimeout(ctx, apiHealthCheckTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL+"/health-check", nil)
+	if err != nil {
+		return err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("status %d: %w", resp.StatusCode, errAPIUnhealthy)
+	}
+	return nil
+}
+
+// errAPIUnhealthy is the API server answering its health check with a failure.
+var errAPIUnhealthy = errors.New("api server unhealthy")
+
+// apiReadHeaderTimeout bounds how long a client may take to send request headers.
+const apiReadHeaderTimeout = 10 * time.Second
 
 // apiHealthCheckTimeout bounds the post-listen health check on the
 // API server. The server is local; a slow response indicates
