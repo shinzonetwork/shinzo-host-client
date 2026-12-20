@@ -19,7 +19,7 @@ require (
 	github.com/shinzonetwork/viewbundle-go v0.1.1
 	github.com/sourcenetwork/corelog v0.0.9
 	github.com/sourcenetwork/defradb v1.2.0
-	github.com/sourcenetwork/defradb-go-sdk v0.0.0-00010101000000-000000000000
+	github.com/sourcenetwork/defradb-go-sdk v0.0.0-20261220200857-f784eeafe5ec
 	github.com/sourcenetwork/immutable v0.3.0
 	github.com/sourcenetwork/lens/host-go v0.11.0
 	github.com/spf13/cobra v1.10.2
@@ -127,7 +127,6 @@ require (
 	github.com/cometbft/cometbft v0.38.21 // indirect
 	github.com/cometbft/cometbft-db v0.14.1 // indirect
 	github.com/consensys/gnark-crypto v0.19.2 // indirect
-	github.com/cosmos/btcutil v1.0.5 // indirect
 	github.com/cosmos/cosmos-db v1.1.3 // indirect
 	github.com/cosmos/cosmos-proto v1.0.0-beta.5 // indirect
 	github.com/cosmos/gogogateway v1.2.0 // indirect
@@ -397,7 +396,7 @@ require (
 	go.opentelemetry.io/contrib/detectors/gcp v1.45.0 // indirect
 	go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc v0.71.0 // indirect
 	go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.71.0 // indirect
-	go.opentelemetry.io/contrib/instrumentation/runtime v0.68.0 // indirect
+	go.opentelemetry.io/contrib/instrumentation/runtime v0.72.0 // indirect
 	go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploggrpc v0.24.0 // indirect
 	go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp v0.24.0 // indirect
 	go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc v1.48.0 // indirect
@@ -432,7 +431,6 @@ require (
 	golang.org/x/text v0.44.0 // indirect
 	golang.org/x/time v0.15.0 // indirect
 	golang.org/x/tools v0.52.1-0.20261106145633-d407941a339a // indirect
-	golang.org/x/xerrors v0.0.0-20240903120638-7835f813f4da // indirect
 	gonum.org/v1/gonum v0.17.0 // indirect
 	google.golang.org/api v0.278.0 // indirect
 	google.golang.org/genproto v0.0.0-20260414002931-afd174a4e478 // indirect
@@ -453,3 +451,5 @@ require (
 replace github.com/sourcenetwork/go-libp2p-pubsub-rpc => github.com/shinzonetwork/go-libp2p-pubsub-rpc v0.0.18-0.20261101190910-58ca2540d06f
 
 replace github.com/dgraph-io/badger/v4 => github.com/shinzonetwork/badger/v4 v4.9.7-0.20261119170544-dafc7e78f1b5
+
+replace github.com/sourcenetwork/defradb-go-sdk => github.com/reecepbcups/defradb-go-sdk v0.0.0-20261220200857-f784eeafe5ec
