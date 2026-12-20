@@ -31,11 +31,6 @@ func bootstrapFromSnapshots(ctx context.Context, defraNode *node.Node, collectio
 
 	imported := importSnapshots(ctx, defraNode, collections.AttestationRecord.Name, client, needed)
 
-	if imported > 0 {
-		// A snapshot holds documents of the subscribed tables only, so only their indexes change.
-		rebuildIndexes(ctx, defraNode, collections.Subscribed())
-	}
-
 	logger.Sugar.Infof("Snapshot bootstrap complete: %d/%d snapshots imported", imported, len(needed))
 }
 
@@ -110,14 +105,6 @@ func importSingleSnapshot(ctx context.Context, defraNode *node.Node, attestation
 	createSnapshotAttestation(ctx, defraNode, attestationCollection, snap.Signature)
 
 	return nil
-}
-
-// rebuildIndexes rebuilds the indexes of the named collections after snapshot import.
-func rebuildIndexes(ctx context.Context, defraNode *node.Node, names []string) {
-	logger.Sugar.Infof("Rebuilding indexes for %d collections...", len(names))
-	if err := snapshot.RebuildAllIndexes(ctx, defraNode, names); err != nil {
-		logger.Sugar.Warnf("Failed to rebuild indexes after snapshot import: %v", err)
-	}
 }
 
 // findCoveringSnapshots returns signed snapshots overlapping the requested ranges,

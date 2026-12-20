@@ -857,28 +857,6 @@ func TestComputeSnapshotMerkleRoot_FiveRoots(t *testing.T) {
 	require.Len(t, result, 32)
 }
 
-func TestRebuildAllIndexes_EmptyCollections(t *testing.T) {
-	ctx := context.Background()
-
-	defraNode, err := defradb.StartDefraInstanceWithTestConfig(t, defradb.DefaultConfig, &defradb.MockSchemaApplierThatSucceeds{})
-	require.NoError(t, err)
-
-	// Empty collections list should succeed without doing anything.
-	err = RebuildAllIndexes(ctx, defraNode, []string{})
-	require.NoError(t, err)
-}
-
-func TestRebuildAllIndexes_NonexistentCollection(t *testing.T) {
-	ctx := context.Background()
-
-	defraNode, err := defradb.StartDefraInstanceWithTestConfig(t, defradb.DefaultConfig, &defradb.MockSchemaApplierThatSucceeds{})
-	require.NoError(t, err)
-
-	err = RebuildAllIndexes(ctx, defraNode, []string{"nonexistent_collection"})
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "rebuild indexes for nonexistent_collection")
-}
-
 func TestImportWithVerification_ContentHash(t *testing.T) {
 	headerRoots := []string{hex.EncodeToString([]byte("block-root-1"))}
 	path := buildTestSnapshot(t, kvSnapshotHeader{

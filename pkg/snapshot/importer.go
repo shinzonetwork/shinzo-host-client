@@ -35,9 +35,6 @@ type kvSnapshotHeader struct {
 	BlockSigMerkleRoots []string `json:"block_sig_merkle_roots,omitempty"`
 }
 
-// ImportWithVerification verifies the cryptographic signature and Merkle root,
-// then imports the snapshot's documents into DefraDB. Does NOT rebuild indexes — the caller
-// should call RebuildAllIndexes once after all snapshots are imported.
 // ImportWithVerification verifies and imports a signed KV snapshot.
 func ImportWithVerification(ctx context.Context, defraNode *node.Node, snapshotPath string, sig *SignatureData) (*ImportResult, error) {
 	header, r, cleanup, err := openAndReadHeader(snapshotPath)
@@ -219,17 +216,6 @@ func importKVs(ctx context.Context, db importDB, r io.Reader, header *kvSnapshot
 		return 0, fmt.Errorf("import documents: %w", err)
 	}
 	return size, nil
-}
-
-// RebuildAllIndexes rebuilds indexes for all collections after bulk KV import.
-// Call this once after importing all snapshots, not after each individual import.
-func RebuildAllIndexes(ctx context.Context, defraNode *node.Node, collections []string) error {
-	for _, colName := range collections {
-		if err := defraNode.DB.RebuildCollectionIndexes(ctx, colName); err != nil {
-			return fmt.Errorf("rebuild indexes for %s: %w", colName, err)
-		}
-	}
-	return nil
 }
 
 // verifySignature verifies the cryptographic signature on a snapshot over its merkle root and the
