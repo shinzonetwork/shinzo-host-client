@@ -39,6 +39,8 @@ var (
 	ErrPeerEmptyID = errors.New("peer has empty ID and will be skipped")
 	// ErrPeerNoAddresses is returned when a bootstrap peer has no addresses to dial.
 	ErrPeerNoAddresses = errors.New("peer has no addresses and will be skipped")
+	// ErrGoStore is returned when the store path holds a Badger store written by Go DefraDB.
+	ErrGoStore = errors.New("store was written by Go DefraDB (host v0.7.x or older), which this host can't read")
 
 	// query.go.
 

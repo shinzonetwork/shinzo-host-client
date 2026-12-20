@@ -3,7 +3,7 @@ package defradb
 import (
 	"context"
 
-	"github.com/sourcenetwork/defradb/node"
+	node "github.com/shinzonetwork/shinzo-host-client/pkg/defrasdk"
 )
 
 // SchemaApplier is implemented by types that know how to install a GraphQL

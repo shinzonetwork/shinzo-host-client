@@ -4,10 +4,10 @@ package integration
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -18,12 +18,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/ipfs/go-cid"
+	node "github.com/shinzonetwork/shinzo-host-client/pkg/defrasdk"
 	"github.com/sourcenetwork/defradb/client"
 	"github.com/sourcenetwork/defradb/client/options"
 	"github.com/sourcenetwork/defradb/crypto"
-	"github.com/sourcenetwork/defradb/event"
-	"github.com/sourcenetwork/defradb/node"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -48,12 +47,10 @@ func TestHostAttestsGeneratorBlock(t *testing.T) {
 	// a secp256k1 key, the way the generator's block handler signs a block.
 	const blockNumber = 1000
 	blockCols := []chain.Collection{cols.Block, cols.Transaction, cols.Log, cols.AccessListEntry}
-	collector := node.NewBatchCIDCollector()
-	signingCtx := node.ContextWithBatchSigning(ctx, collector)
 	for _, col := range blockCols {
-		addDocument(signingCtx, t, gen.node, col.Name, map[string]any{col.HeightField: blockNumber})
+		addDocument(ctx, t, gen.node, col.Name, map[string]any{col.HeightField: blockNumber})
 	}
-	cids := collector.GetCIDs()
+	cids := headCIDs(ctx, t, gen.node, blockCols, blockNumber)
 	require.Len(t, cids, len(blockCols))
 
 	key, err := crypto.GenerateKey(crypto.KeyTypeSecp256k1)
@@ -78,11 +75,6 @@ func TestHostAttestsGeneratorBlock(t *testing.T) {
 
 	// The host does not compare a record's CIDs with the documents it holds, so the test checks
 	// both: the host holds the signed documents, and it records the block as attested by the key.
-	type versioned struct {
-		Version []struct {
-			CID string `json:"cid"`
-		} `json:"_version"`
-	}
 	height := int64(blockNumber)
 	want := attestation.Record{
 		AttestedDocID: fmt.Sprintf("block:%d:%s", blockNumber, hex.EncodeToString(root)),
@@ -142,7 +134,6 @@ type standIn struct {
 	cols   chain.Collections
 	node   *node.Node
 	config chain.Config // the host's chains entry for this stand-in
-	joins  event.Subscription
 }
 
 // startStandIn starts a stand-in generator for the chain with chainPrefix.
@@ -154,8 +145,10 @@ func startStandIn(t *testing.T, chainPrefix string) standIn {
 	require.NoError(t, err)
 	sdl := strings.ReplaceAll(string(fixture), chain.EthereumMainnet, chainPrefix)
 
+	_, p2pKey, err := ed25519.GenerateKey(nil)
+	require.NoError(t, err)
 	opts := options.Node().SetDisableAPI(true)
-	opts.P2P().SetEnablePubSub(true).SetListenAddresses("/ip4/127.0.0.1/tcp/0")
+	opts.P2P().SetEnablePubSub(true).SetListenAddresses("/ip4/127.0.0.1/tcp/0").SetPrivateKey(p2pKey)
 	opts.Store().SetPath(t.TempDir())
 	n, err := node.New(ctx, opts)
 	require.NoError(t, err)
@@ -177,51 +170,33 @@ func startStandIn(t *testing.T, chainPrefix string) standIn {
 	}))
 	t.Cleanup(schemaServer.Close)
 
-	// Pubsub does not replay, so documents are written only once the host has joined every topic it
-	// subscribes to. Listening for join events before the host starts means none is missed.
-	joins, err := n.DB.Events().Subscribe(event.TopicPeerEventName)
-	require.NoError(t, err)
-	t.Cleanup(func() { defradb.CloseSubscription(n.DB.Events(), joins) })
-
 	return standIn{
 		cols:   cols,
 		node:   n,
-		config: chain.Config{Prefix: chainPrefix, Generators: []chain.Generator{{URL: schemaServer.URL, Peer: addrs[0]}}},
-		joins:  joins,
+		config: chain.Config{Prefix: chainPrefix, Generators: []chain.Generator{{URL: schemaServer.URL, Peer: n.PeerID() + "@" + addrs[0]}}},
 	}
 }
 
-// waitForHost requires h's tables for g's chain to have g's collection IDs, then waits until h has
-// joined each of their topics.
+// waitForHost requires h's tables for g's chain to have g's collection IDs, then waits until g has
+// h as an active pinc peer. The SDK relays no topic join events under pinc, so connection is the
+// readiness signal.
 func (g standIn) waitForHost(t *testing.T, h *host.Host) {
 	t.Helper()
 	ctx := context.Background()
-	hostAddrs, err := h.DefraNode.DB.PeerInfo(ctx)
-	require.NoError(t, err)
-	hostPeer, err := peer.AddrInfoFromString(hostAddrs[0])
-	require.NoError(t, err)
-	// A collection's pubsub topic is its collection ID.
-	topics := make(map[string]string)
 	for _, name := range g.cols.Subscribed() {
 		genCol, err := g.node.DB.GetCollectionByName(ctx, name)
 		require.NoError(t, err)
 		hostCol, err := h.DefraNode.DB.GetCollectionByName(ctx, name)
 		require.NoError(t, err)
 		require.Equal(t, genCol.CollectionID(), hostCol.CollectionID(), name)
-		topics[genCol.CollectionID()] = name
 	}
-	deadline := time.After(10 * time.Second)
-	for len(topics) > 0 {
-		select {
-		case msg := <-g.joins.Message():
-			joined, ok := msg.Data.(event.TopicPeerEvent)
-			if ok && joined.EventType == client.PeerEventTypeJoined && joined.PeerID == hostPeer.ID.String() {
-				delete(topics, joined.Topic)
-			}
-		case <-deadline:
-			t.Fatalf("the host did not join the topics of %v", slices.Collect(maps.Values(topics)))
-		}
-	}
+	// A pinc peer id is the hex of the node's Ed25519 public key.
+	hostID := h.DefraNode.PeerID()
+	require.NotEmpty(t, hostID)
+	require.Eventually(t, func() bool {
+		active, err := g.node.DB.ActivePeers(ctx)
+		return err == nil && slices.ContainsFunc(active, func(p string) bool { return strings.HasPrefix(p, hostID+"@") })
+	}, 10*time.Second, 50*time.Millisecond, "the host did not connect")
 }
 
 // startHost starts a host serving chains.
@@ -259,4 +234,31 @@ func addDocument(ctx context.Context, t *testing.T, n *node.Node, collection str
 	doc, err := client.NewDocFromMap(ctx, fields, col.Version())
 	require.NoError(t, err)
 	require.NoError(t, col.AddDocument(ctx, doc))
+}
+
+// versioned is a document's commit CIDs.
+type versioned struct {
+	Version []struct {
+		CID string `json:"cid"`
+	} `json:"_version"`
+}
+
+// headCIDs returns the commit CIDs of the documents at height blockNumber in cols on n, the CIDs a
+// generator signs for the block.
+func headCIDs(ctx context.Context, t *testing.T, n *node.Node, cols []chain.Collection, blockNumber int) []cid.Cid {
+	t.Helper()
+	var cids []cid.Cid
+	for _, col := range cols {
+		query := fmt.Sprintf("%s(filter: {%s: {_eq: %d}}) { _version { cid } }", col.Name, col.HeightField, blockNumber)
+		docs, err := defradb.QueryArray[versioned](ctx, n, query)
+		require.NoError(t, err)
+		for _, doc := range docs {
+			for _, v := range doc.Version {
+				id, err := cid.Decode(v.CID)
+				require.NoError(t, err)
+				cids = append(cids, id)
+			}
+		}
+	}
+	return cids
 }

@@ -5,8 +5,8 @@ import (
 	"encoding/base64"
 	"fmt"
 
+	node "github.com/shinzonetwork/shinzo-host-client/pkg/defrasdk"
 	"github.com/shinzonetwork/shinzo-host-client/pkg/view"
-	"github.com/sourcenetwork/defradb/node"
 )
 
 // ViewProcessor orchestrates DefraDB setup for views (lens, migration, configuration)

@@ -8,13 +8,14 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/shinzonetwork/shinzo-host-client/pkg/defradb"
 	"github.com/shinzonetwork/shinzo-host-client/pkg/logger"
-	"github.com/sourcenetwork/defradb/client"
 	"github.com/sourcenetwork/defradb/crypto"
 	"github.com/stretchr/testify/require"
 )
@@ -103,7 +104,7 @@ func TestVerifySignature_UnsupportedType(t *testing.T) {
 		SignatureValue: testHexMerkleRoot,
 		SignatureType:  "RSA",
 	}
-	err := verifySignature(sig)
+	err := verifySignature(sig, nil)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "unsupported signature type")
 }
@@ -114,7 +115,7 @@ func TestVerifySignature_InvalidMerkleRootHex(t *testing.T) {
 		SignatureValue: "abcd",
 		SignatureType:  sigTypeEd25519,
 	}
-	err := verifySignature(sig)
+	err := verifySignature(sig, nil)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "decode merkle root")
 }
@@ -125,7 +126,7 @@ func TestVerifySignature_InvalidSignatureHex(t *testing.T) {
 		SignatureValue: testInvalidHexRoot,
 		SignatureType:  sigTypeEd25519,
 	}
-	err := verifySignature(sig)
+	err := verifySignature(sig, nil)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "decode signature")
 }
@@ -137,7 +138,7 @@ func TestVerifySignature_InvalidPublicKey(t *testing.T) {
 		SignatureType:     sigTypeEd25519,
 		SignatureIdentity: "not-a-valid-public-key",
 	}
-	err := verifySignature(sig)
+	err := verifySignature(sig, nil)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "parse public key")
 }
@@ -149,7 +150,7 @@ func TestVerifySignature_ES256K_InvalidPublicKey(t *testing.T) {
 		SignatureType:     sigTypeES256K,
 		SignatureIdentity: testBadKey,
 	}
-	err := verifySignature(sig)
+	err := verifySignature(sig, nil)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "parse public key")
 }
@@ -161,7 +162,7 @@ func TestVerifySignature_Ecdsa256k_InvalidPublicKey(t *testing.T) {
 		SignatureType:     sigTypeES256KLower,
 		SignatureIdentity: testBadKey,
 	}
-	err := verifySignature(sig)
+	err := verifySignature(sig, nil)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "parse public key")
 }
@@ -173,7 +174,7 @@ func TestVerifySignature_Ed25519Lowercase_InvalidPublicKey(t *testing.T) {
 		SignatureType:     sigTypeEd25519Lower,
 		SignatureIdentity: testBadKey,
 	}
-	err := verifySignature(sig)
+	err := verifySignature(sig, nil)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "parse public key")
 }
@@ -204,7 +205,7 @@ func TestVerifySignature_ValidEd25519(t *testing.T) {
 		SignatureType:     sigTypeEd25519,
 		SignatureIdentity: pubKeyStr,
 	}
-	err := verifySignature(sig)
+	err := verifySignature(sig, nil)
 	require.NoError(t, err)
 }
 
@@ -218,7 +219,7 @@ func TestVerifySignature_ValidEd25519Lowercase(t *testing.T) {
 		SignatureType:     sigTypeEd25519Lower,
 		SignatureIdentity: pubKeyStr,
 	}
-	err := verifySignature(sig)
+	err := verifySignature(sig, nil)
 	require.NoError(t, err)
 }
 
@@ -238,7 +239,7 @@ func TestVerifySignature_InvalidSignature_Ed25519(t *testing.T) {
 		SignatureType:     sigTypeEd25519,
 		SignatureIdentity: privKey.GetPublic().String(),
 	}
-	err = verifySignature(sig)
+	err = verifySignature(sig, nil)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "invalid signature")
 }
@@ -257,7 +258,7 @@ func TestVerifySignature_ValidSecp256k1(t *testing.T) {
 		SignatureType:     sigTypeES256K,
 		SignatureIdentity: privKey.GetPublic().String(),
 	}
-	err = verifySignature(sig)
+	err = verifySignature(sig, nil)
 	require.NoError(t, err)
 }
 
@@ -275,7 +276,7 @@ func TestVerifySignature_ValidSecp256k1_EcdsaAlias(t *testing.T) {
 		SignatureType:     sigTypeES256KLower,
 		SignatureIdentity: privKey.GetPublic().String(),
 	}
-	err = verifySignature(sig)
+	err = verifySignature(sig, nil)
 	require.NoError(t, err)
 }
 
@@ -294,7 +295,7 @@ func TestVerifySignature_InvalidSignature_Secp256k1(t *testing.T) {
 		SignatureType:     sigTypeES256K,
 		SignatureIdentity: privKey.GetPublic().String(),
 	}
-	err = verifySignature(sig)
+	err = verifySignature(sig, nil)
 	require.Error(t, err)
 	// Could be "invalid signature" or "verify" depending on the crypto implementation.
 }
@@ -317,7 +318,9 @@ func buildTestSnapshot(t *testing.T, header kvSnapshotHeader) string {
 	_, err = gw.Write(headerBytes)
 	require.NoError(t, err)
 
-	// Write empty KV data (no actual key-value pairs).
+	// An empty v2 document payload.
+	_, err = gw.Write([]byte("{}"))
+	require.NoError(t, err)
 	require.NoError(t, gw.Close())
 
 	path := filepath.Join(t.TempDir(), "test-snapshot.gz")
@@ -325,9 +328,22 @@ func buildTestSnapshot(t *testing.T, header kvSnapshotHeader) string {
 	return path
 }
 
-// buildValidSigForBlockRoots creates a valid Ed25519 signature that signs the
-// computed merkle root of the given block sig merkle root hex strings.
-func buildValidSigForBlockRoots(t *testing.T, blockSigRootHexes []string) *SignatureData {
+// fileContentHash returns the sha256 of a gzip file's decompressed bytes.
+func fileContentHash(t *testing.T, path string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Clean(path))
+	require.NoError(t, err)
+	gr, err := gzip.NewReader(bytes.NewReader(b))
+	require.NoError(t, err)
+	raw, err := io.ReadAll(gr)
+	require.NoError(t, err)
+	sum := sha256.Sum256(raw)
+	return sum[:]
+}
+
+// buildValidSigForBlockRoots creates a valid Ed25519 signature over the computed
+// merkle root of the given block sig merkle root hex strings and contentHash.
+func buildValidSigForBlockRoots(t *testing.T, blockSigRootHexes []string, contentHash []byte) *SignatureData {
 	t.Helper()
 
 	roots := make([][]byte, 0, len(blockSigRootHexes))
@@ -343,7 +359,7 @@ func buildValidSigForBlockRoots(t *testing.T, blockSigRootHexes []string) *Signa
 	privKey, err := crypto.GenerateKey(crypto.KeyTypeEd25519)
 	require.NoError(t, err)
 
-	sigBytes, err := privKey.Sign(computedRoot)
+	sigBytes, err := privKey.Sign(signingMessage(computedRoot, contentHash))
 	require.NoError(t, err)
 
 	return &SignatureData{
@@ -356,12 +372,19 @@ func buildValidSigForBlockRoots(t *testing.T, blockSigRootHexes []string) *Signa
 
 func TestImportWithVerification_SignatureVerificationFail(t *testing.T) {
 	ctx := context.Background()
-	sig := &SignatureData{
-		MerkleRoot:     testInvalidHexRoot,
-		SignatureValue: "abcd",
-		SignatureType:  sigTypeEd25519,
-	}
-	_, err := ImportWithVerification(ctx, nil, "/nonexistent", sig)
+	headerRoots := []string{hex.EncodeToString([]byte("block-root-1"))}
+	path := buildTestSnapshot(t, kvSnapshotHeader{
+		Magic:               snapshotMagic,
+		Version:             snapshotVersionDocs,
+		EndBlock:            10,
+		BlockSigMerkleRoots: headerRoots,
+	})
+	sig := buildValidSigForBlockRoots(t, headerRoots, nil)
+	sig.SignatureValue = "abcd"
+	sig.EndBlock = 10
+	defraNode, err := defradb.StartDefraInstanceWithTestConfig(t, defradb.DefaultConfig, &defradb.MockSchemaApplierThatSucceeds{})
+	require.NoError(t, err)
+	_, err = ImportWithVerification(ctx, defraNode, path, sig)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "signature verification failed")
 }
@@ -508,7 +531,7 @@ func TestImportWithVerification_InvalidMagic(t *testing.T) {
 
 	path := buildTestSnapshot(t, kvSnapshotHeader{
 		Magic:      "BAAD",
-		Version:    1,
+		Version:    snapshotVersionDocs,
 		StartBlock: 0,
 		EndBlock:   10,
 	})
@@ -532,7 +555,7 @@ func TestImportWithVerification_NoBlockSigMerkleRoots(t *testing.T) {
 
 	path := buildTestSnapshot(t, kvSnapshotHeader{
 		Magic:               snapshotMagic,
-		Version:             1,
+		Version:             snapshotVersionDocs,
 		StartBlock:          0,
 		EndBlock:            10,
 		BlockSigMerkleRoots: []string{}, // empty
@@ -553,11 +576,12 @@ func TestImportWithVerification_InvalidBlockSigRootHex(t *testing.T) {
 		SignatureValue:    sigHex,
 		SignatureType:     sigTypeEd25519,
 		SignatureIdentity: pubKeyStr,
+		EndBlock:          10,
 	}
 
 	path := buildTestSnapshot(t, kvSnapshotHeader{
 		Magic:               snapshotMagic,
-		Version:             1,
+		Version:             snapshotVersionDocs,
 		StartBlock:          0,
 		EndBlock:            10,
 		BlockSigMerkleRoots: []string{"not-valid-hex!!!"},
@@ -584,11 +608,12 @@ func TestImportWithVerification_MerkleRootMismatch(t *testing.T) {
 		SignatureValue:    sigHex,
 		SignatureType:     sigTypeEd25519,
 		SignatureIdentity: pubKeyStr,
+		EndBlock:          10,
 	}
 
 	path := buildTestSnapshot(t, kvSnapshotHeader{
 		Magic:               snapshotMagic,
-		Version:             1,
+		Version:             snapshotVersionDocs,
 		StartBlock:          0,
 		EndBlock:            10,
 		BlockSigMerkleRoots: []string{blockRoot1, blockRoot2},
@@ -607,14 +632,15 @@ func TestImportWithVerification_BlockSigRootCountMismatch(t *testing.T) {
 	headerRoots := []string{blockRoot1, blockRoot2}
 
 	// Build a valid signature that matches the computed merkle root from the header roots.
-	sig := buildValidSigForBlockRoots(t, headerRoots)
+	sig := buildValidSigForBlockRoots(t, headerRoots, nil)
+	sig.StartBlock, sig.EndBlock = 0, 10
 
 	// Set the signature's block sig roots to a different count.
 	sig.BlockSigMerkleRoots = []string{blockRoot1} // only 1 instead of 2
 
 	path := buildTestSnapshot(t, kvSnapshotHeader{
 		Magic:               snapshotMagic,
-		Version:             1,
+		Version:             snapshotVersionDocs,
 		StartBlock:          0,
 		EndBlock:            10,
 		BlockSigMerkleRoots: headerRoots,
@@ -625,6 +651,30 @@ func TestImportWithVerification_BlockSigRootCountMismatch(t *testing.T) {
 	require.Contains(t, err.Error(), "block sig root count mismatch")
 }
 
+// The signature covers the header's range, not the one /snapshots reports next to it.
+func TestVerifyHeaderAgainstSig_BlockRange(t *testing.T) {
+	t.Parallel()
+	roots := []string{hex.EncodeToString([]byte("block-root"))}
+	header := &kvSnapshotHeader{StartBlock: 5, EndBlock: 20, BlockSigMerkleRoots: roots}
+	tests := []struct {
+		name       string
+		start, end int64
+		wantErr    error
+	}{
+		{name: "same range", start: 5, end: 20},
+		{name: "other start", start: 1, end: 20, wantErr: ErrBlockRangeMismatch},
+		{name: "other end", start: 5, end: 2000, wantErr: ErrBlockRangeMismatch},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			sig := buildValidSigForBlockRoots(t, roots, nil)
+			sig.StartBlock, sig.EndBlock = tt.start, tt.end
+			require.ErrorIs(t, verifyHeaderAgainstSig(header, sig), tt.wantErr)
+		})
+	}
+}
+
 func TestImportWithVerification_BlockSigRootContentMismatch(t *testing.T) {
 	ctx := context.Background()
 
@@ -632,14 +682,15 @@ func TestImportWithVerification_BlockSigRootContentMismatch(t *testing.T) {
 	blockRoot2 := hex.EncodeToString([]byte("block-root-2"))
 	headerRoots := []string{blockRoot1, blockRoot2}
 
-	sig := buildValidSigForBlockRoots(t, headerRoots)
+	sig := buildValidSigForBlockRoots(t, headerRoots, nil)
+	sig.StartBlock, sig.EndBlock = 0, 10
 
 	// Set the signature's block sig roots with same count but different content at index 1.
 	sig.BlockSigMerkleRoots = []string{blockRoot1, hex.EncodeToString([]byte("different-root"))}
 
 	path := buildTestSnapshot(t, kvSnapshotHeader{
 		Magic:               snapshotMagic,
-		Version:             1,
+		Version:             snapshotVersionDocs,
 		StartBlock:          0,
 		EndBlock:            10,
 		BlockSigMerkleRoots: headerRoots,
@@ -656,16 +707,17 @@ func TestImportWithVerification_HappyPath(t *testing.T) {
 	blockRoot1 := hex.EncodeToString([]byte("block-root-1"))
 	headerRoots := []string{blockRoot1}
 
-	sig := buildValidSigForBlockRoots(t, headerRoots)
-
 	path := buildTestSnapshot(t, kvSnapshotHeader{
 		Magic:               snapshotMagic,
-		Version:             1,
+		Version:             snapshotVersionDocs,
 		StartBlock:          0,
 		EndBlock:            10,
 		CreatedAt:           testFixedTimestamp,
 		BlockSigMerkleRoots: headerRoots,
 	})
+
+	sig := buildValidSigForBlockRoots(t, headerRoots, fileContentHash(t, path))
+	sig.StartBlock, sig.EndBlock = 0, 10
 
 	defraNode, err := defradb.StartDefraInstanceWithTestConfig(t, defradb.DefaultConfig, &defradb.MockSchemaApplierThatSucceeds{})
 	require.NoError(t, err)
@@ -684,18 +736,18 @@ func TestImportWithVerification_HappyPathWithMatchingSigBlockRoots(t *testing.T)
 	blockRoot2 := hex.EncodeToString([]byte("block-root-2"))
 	headerRoots := []string{blockRoot1, blockRoot2}
 
-	sig := buildValidSigForBlockRoots(t, headerRoots)
-	// Set signature block sig roots matching the header ones.
-	sig.BlockSigMerkleRoots = headerRoots
-
 	path := buildTestSnapshot(t, kvSnapshotHeader{
 		Magic:               snapshotMagic,
-		Version:             1,
+		Version:             snapshotVersionDocs,
 		StartBlock:          5,
 		EndBlock:            20,
 		CreatedAt:           testFixedTimestamp,
 		BlockSigMerkleRoots: headerRoots,
 	})
+
+	sig := buildValidSigForBlockRoots(t, headerRoots, fileContentHash(t, path))
+	sig.StartBlock, sig.EndBlock = 5, 20
+	sig.BlockSigMerkleRoots = headerRoots
 
 	defraNode, err := defradb.StartDefraInstanceWithTestConfig(t, defradb.DefaultConfig, &defradb.MockSchemaApplierThatSucceeds{})
 	require.NoError(t, err)
@@ -707,39 +759,37 @@ func TestImportWithVerification_HappyPathWithMatchingSigBlockRoots(t *testing.T)
 	require.Equal(t, int64(20), result.EndBlock)
 }
 
-func TestImportWithVerification_HappyPathWithFieldMappings(t *testing.T) {
-	ctx := context.Background()
-
-	blockRoot1 := hex.EncodeToString([]byte("block-root-fm"))
-	headerRoots := []string{blockRoot1}
-
-	sig := buildValidSigForBlockRoots(t, headerRoots)
-
-	path := buildTestSnapshot(t, kvSnapshotHeader{
-		Magic:               snapshotMagic,
-		Version:             1,
-		StartBlock:          0,
-		EndBlock:            5,
-		CreatedAt:           testFixedTimestamp,
-		BlockSigMerkleRoots: headerRoots,
-		FieldMappings: []*client.CollectionFieldMapping{
-			{
-				CollectionID:      "bafkreitest",
-				CollectionShortID: 1,
-				FieldIDMapping:    map[uint32]string{1: "bafkreifield1"},
-			},
-		},
-	})
-
-	defraNode, err := defradb.StartDefraInstanceWithTestConfig(t, defradb.DefaultConfig, &defradb.MockSchemaApplierThatSucceeds{})
-	require.NoError(t, err)
-
-	result, err := ImportWithVerification(ctx, defraNode, path, sig)
-	// Field mapping remapping requires real collection IDs registered in DefraDB;
-	// with mock IDs we fail resolving the collection before import.
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "build field mapping")
-	require.Nil(t, result)
+func TestImportKVs(t *testing.T) {
+	// No t.Parallel: StartDefraInstanceWithTestConfig writes the shared DefaultConfig.
+	tests := []struct {
+		name        string
+		version     int
+		payload     string
+		wantErr     error
+		wantErrText string
+	}{
+		{name: "v2 imports the document payload", version: snapshotVersionDocs, payload: `{"Tx":[{"hash":"0x1"}]}`},
+		{name: "v1 names the migration tool", version: snapshotVersionKVs, wantErr: ErrV1Snapshot, wantErrText: "tools/defra-migrate"},
+		{name: "unknown version", version: 3, wantErr: ErrUnsupportedSnapshotVersion},
+		{name: "import error wrapped", version: snapshotVersionDocs, payload: `{"Missing":[{"a":1}]}`, wantErrText: "import documents"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db := newLinkedNode(t)
+			size, err := importKVs(context.Background(), db, strings.NewReader(tt.payload), &kvSnapshotHeader{Version: tt.version})
+			if tt.wantErr != nil || tt.wantErrText != "" {
+				require.Error(t, err)
+				if tt.wantErr != nil {
+					require.ErrorIs(t, err, tt.wantErr)
+				}
+				require.Contains(t, err.Error(), tt.wantErrText)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, int64(len(tt.payload)), size)
+			require.Equal(t, []string{"0x1"}, queryStrings(t, db, "Tx", "hash"))
+		})
+	}
 }
 
 func TestVerifySignature_VerifyReturnsError(t *testing.T) {
@@ -756,7 +806,7 @@ func TestVerifySignature_VerifyReturnsError(t *testing.T) {
 		SignatureType:     sigTypeEd25519,
 		SignatureIdentity: privKey.GetPublic().String(),
 	}
-	err = verifySignature(sig)
+	err = verifySignature(sig, nil)
 	require.Error(t, err)
 	// The error may be "verify:" or "invalid signature" depending on the crypto library
 }
@@ -807,24 +857,56 @@ func TestComputeSnapshotMerkleRoot_FiveRoots(t *testing.T) {
 	require.Len(t, result, 32)
 }
 
-func TestRebuildAllIndexes_EmptyCollections(t *testing.T) {
-	ctx := context.Background()
-
-	defraNode, err := defradb.StartDefraInstanceWithTestConfig(t, defradb.DefaultConfig, &defradb.MockSchemaApplierThatSucceeds{})
-	require.NoError(t, err)
-
-	// Empty collections list should succeed without doing anything.
-	err = RebuildAllIndexes(ctx, defraNode, []string{})
-	require.NoError(t, err)
+func TestImportWithVerification_ContentHash(t *testing.T) {
+	headerRoots := []string{hex.EncodeToString([]byte("block-root-1"))}
+	path := buildTestSnapshot(t, kvSnapshotHeader{
+		Magic:               snapshotMagic,
+		Version:             snapshotVersionDocs,
+		StartBlock:          0,
+		EndBlock:            10,
+		CreatedAt:           testFixedTimestamp,
+		BlockSigMerkleRoots: headerRoots,
+	})
+	other := sha256.Sum256([]byte("some other snapshot"))
+	tests := []struct {
+		name        string
+		contentHash []byte
+		wantErr     error
+	}{
+		{name: "signed over this file imports", contentHash: fileContentHash(t, path)},
+		{name: "signed over the root alone is refused", contentHash: nil, wantErr: ErrInvalidSignature},
+		{name: "signed over other content is refused", contentHash: other[:], wantErr: ErrInvalidSignature},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sig := buildValidSigForBlockRoots(t, headerRoots, tt.contentHash)
+			sig.StartBlock, sig.EndBlock = 0, 10
+			defraNode, err := defradb.StartDefraInstanceWithTestConfig(t, defradb.DefaultConfig, &defradb.MockSchemaApplierThatSucceeds{})
+			require.NoError(t, err)
+			_, err = ImportWithVerification(context.Background(), defraNode, path, sig)
+			if tt.wantErr != nil {
+				require.ErrorIs(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
 }
 
-func TestRebuildAllIndexes_NonexistentCollection(t *testing.T) {
-	ctx := context.Background()
+func TestHashCheckReader_NoCheckIsRefused(t *testing.T) {
+	t.Parallel()
+	h := sha256.New()
+	r := &hashCheckReader{r: io.TeeReader(strings.NewReader("{}"), h), h: h}
+	_, err := io.ReadAll(r)
+	require.ErrorIs(t, err, ErrUnverifiedSnapshot)
+}
 
-	defraNode, err := defradb.StartDefraInstanceWithTestConfig(t, defradb.DefaultConfig, &defradb.MockSchemaApplierThatSucceeds{})
-	require.NoError(t, err)
-
-	err = RebuildAllIndexes(ctx, defraNode, []string{"nonexistent_collection"})
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "rebuild indexes for nonexistent_collection")
+func TestVerifySignature_ContentHashIsSigned(t *testing.T) {
+	t.Parallel()
+	headerRoots := []string{hex.EncodeToString([]byte("block-root-1"))}
+	signed := sha256.Sum256([]byte("signed"))
+	swapped := sha256.Sum256([]byte("swapped"))
+	sig := buildValidSigForBlockRoots(t, headerRoots, signed[:])
+	require.NoError(t, verifySignature(sig, signed[:]))
+	require.ErrorIs(t, verifySignature(sig, swapped[:]), ErrInvalidSignature)
 }

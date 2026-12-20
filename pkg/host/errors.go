@@ -3,12 +3,11 @@ package host
 import "errors"
 
 var ( //nolint:revive
-	ErrDefraNodeUnavailable = errors.New("DefraNode not available")                      //nolint:revive
-	ErrViewManagerNil       = errors.New("ViewManager not initialized")                  //nolint:revive
-	ErrViewMissingQuery     = errors.New("view missing query")                           //nolint:revive
-	ErrViewMissingSDL       = errors.New("view missing SDL")                             //nolint:revive
-	ErrUnsupportedPlatform  = errors.New("unsupported platform")                         //nolint:revive
-	ErrNoPeerIDMismatchInfo = errors.New("error does not contain peer ID mismatch info") //nolint:revive
+	ErrDefraNodeUnavailable = errors.New("DefraNode not available")     //nolint:revive
+	ErrViewManagerNil       = errors.New("ViewManager not initialized") //nolint:revive
+	ErrViewMissingQuery     = errors.New("view missing query")          //nolint:revive
+	ErrViewMissingSDL       = errors.New("view missing SDL")            //nolint:revive
+	ErrUnsupportedPlatform  = errors.New("unsupported platform")        //nolint:revive
 	ErrEmptyMerkleRoot      = errors.New("empty merkleRoot")
 	ErrNoChains             = errors.New("config serves no chain") //nolint:revive
 

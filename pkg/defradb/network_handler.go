@@ -3,12 +3,13 @@ package defradb
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
+	node "github.com/shinzonetwork/shinzo-host-client/pkg/defrasdk"
 	"github.com/shinzonetwork/shinzo-host-client/pkg/logger"
-	"github.com/sourcenetwork/defradb/event"
-	"github.com/sourcenetwork/defradb/node"
+	"github.com/sourcenetwork/defradb/client/options"
 )
 
 // NetworkHandler manages P2P networking for DefraDB.
@@ -250,43 +251,38 @@ func (nh *NetworkHandler) startReconnectionLoop() {
 	nh.startNoPeersEventListener(stop)
 }
 
-// startNoPeersEventListener subscribes to P2PNoPeers events and forces an
-// immediate reconnect when the node has lost all of its active peers. It runs
-// until stop is closed, the network's context ends or the subscription closes,
-// and closes the subscription before returning.
+// activePeerLister is the part of the node's DB the no-peers check reads.
+type activePeerLister interface {
+	ActivePeers(ctx context.Context, opts ...options.Enumerable[options.ActivePeersOptions]) ([]string, error)
+}
+
+// startNoPeersEventListener forces an immediate reconnect when the node has lost all of its active
+// peers. pinc has no no-peers event, so it polls ActivePeers at the reconnect loop's cadence.
 func (nh *NetworkHandler) startNoPeersEventListener(stop <-chan struct{}) {
 	if nh.node == nil || nh.node.DB == nil {
 		return
 	}
-	sub, err := nh.node.DB.Events().Subscribe(event.P2PNoPeersName)
-	if err != nil {
-		logger.Sugar.Warnf("Failed to subscribe to P2PNoPeers events: %v", err)
-		return
-	}
-	nh.wg.Go(func() {
-		defer CloseSubscription(nh.node.DB.Events(), sub)
-		for {
-			select {
-			case <-stop:
-				return
-			case <-nh.ctx.Done():
-				return
-			case msg, ok := <-sub.Message():
-				if !ok {
-					return
-				}
-				if _, ok := msg.Data.(event.P2PNoPeers); ok {
-					// P2PNoPeers fires whenever a publish finds no subscribers on its
-					// topic, which is normal for freshly created documents. Only force a
-					// reconnect on a genuine mesh loss, when no active peers remain.
-					if peers, err := nh.node.DB.ActivePeers(nh.ctx); err == nil && len(peers) == 0 {
-						nh.forceReconnectAll()
-					}
-				}
+	nh.wg.Go(func() { nh.watchNoPeers(stop, nh.node.DB) })
+	logger.Sugar.Info("No-peers check started")
+}
+
+// watchNoPeers runs forceReconnectAll each tick that peers reports none active, until stop is
+// closed or the network's context ends.
+func (nh *NetworkHandler) watchNoPeers(stop <-chan struct{}, peers activePeerLister) {
+	ticker := time.NewTicker(time.Duration(nh.cfg.DefraDB.P2P.ReconnectIntervalMs) * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-nh.ctx.Done():
+			return
+		case <-ticker.C:
+			if active, err := peers.ActivePeers(nh.ctx); err == nil && len(active) == 0 {
+				nh.forceReconnectAll()
 			}
 		}
-	})
-	logger.Sugar.Info("P2PNoPeers event listener started")
+	}
 }
 
 // forceReconnectAll marks all peers as disconnected and triggers immediate reconnection.
@@ -349,15 +345,13 @@ func (nh *NetworkHandler) checkPeerHealth() {
 	}
 }
 
-// extractPeerID extracts the peer ID from a multiaddr string.
-func extractPeerID(multiaddr string) string {
-	const p2pPrefix = "/p2p/"
-	for i := len(multiaddr) - len(p2pPrefix); i >= 0; i-- {
-		if multiaddr[i:i+len(p2pPrefix)] == p2pPrefix {
-			return multiaddr[i+len(p2pPrefix):]
-		}
+// extractPeerID extracts the peer ID from a pinc `<id>@<ip:port>` string.
+func extractPeerID(peerAddr string) string {
+	id, _, ok := strings.Cut(peerAddr, "@")
+	if !ok {
+		return ""
 	}
-	return ""
+	return id
 }
 
 // reconnectDisconnectedPeers attempts to reconnect to all disconnected or failed peers.

@@ -38,18 +38,19 @@ defradb:
     # Badger value log configuration
     value_log_file_size_mb: 128     # Size of each vlog file (smaller = faster GC)
 # The chain this host serves. Its schema comes from its generators, tried in order, and the host
-# dials each generator's peer.
+# dials each generator's peer. Fill in each peer with the id its generator reports once it runs on
+# defradb.rs. The host receives no blocks from a generator without it.
 chains:
   - prefix: Ethereum__Mainnet
     generators:
       - url: https://generator01.infra.shinzo.network:8445
-        peer: /dns4/generator01.infra.shinzo.network/tcp/9174/p2p/12D3KooWJETBXv7t15hXHM6Y5V58wPnm5y7iY41LU2PbCY9xDNBt
+        # peer: 04.<hex>@generator01.infra.shinzo.network:9174
       - url: https://generator02.infra.shinzo.network:8445
-        peer: /dns4/generator02.infra.shinzo.network/tcp/9175/p2p/12D3KooWGw272Ddu6NZXzSqAdwwwMWmwiJPNMarXeNXkHz5SgWEK
+        # peer: 04.<hex>@generator02.infra.shinzo.network:9175
       - url: https://generator03.infra.shinzo.network:8445
-        peer: /dns4/generator03.infra.shinzo.network/tcp/9176/p2p/12D3KooWApLHuCqjGhRaRiYcQw7E4cMQKpQjsS11rT795fjkiCDV
+        # peer: 04.<hex>@generator03.infra.shinzo.network:9176
       - url: https://generator04.infra.shinzo.network:8445
-        peer: /dns4/generator04.infra.shinzo.network/tcp/9177/p2p/12D3KooWP7Dy4QevtXX64po3L1MG1Je5m5Dmj81CArTfs76TuPxj
+        # peer: 04.<hex>@generator04.infra.shinzo.network:9177
 shinzo:
   minimum_attestations: 1
   start_height: 0 # Indexer auto-detects from chain tip
@@ -126,7 +127,7 @@ pruner:
   enabled: true             # Set to true to enable automatic pruning
   max_blocks: 1000         # Newest block heights kept; documents at older heights are deleted
   interval_seconds: 30      # How often to check and prune
-  prune_history: true       # true: each prune also deletes the removed docs' block history (walks their DAG, slower per prune); false keeps it, so the blockstore only grows.
+  prune_history: true       # Must be true: each prune also deletes the removed docs' block history, and the node cannot keep it.
   max_docs_per_cycle: 50000 # Documents removed per cycle. Must exceed the arrival rate over one interval.
 # chains lists the chains this host serves, one or more. Without it the host serves Ethereum
 # mainnet with the built-in schema. A chain's schema comes from its generators, tried in order. A
@@ -145,7 +146,7 @@ pruner:
 #     start: { block: <height>, hash: <0x block hash> }  # The first block verified; its hash in lower-case hex
 #     generators:
 #       - url: http://35.254.135.221:8080
-#         peer: /ip4/35.254.135.221/tcp/9171/p2p/12D3KooWDUdHSCXBM5Wb7te6ZdWMgqddw7tJ7npWSzXK5tQgBsbT
+#         peer: 04.<hex>@35.254.135.221:9171
 schema:
   indexer_schema_endpoint: /api/v1/schema
   http_client_timeout_secs: 30
@@ -193,7 +194,7 @@ services:
     ports:
       - "9181:9181"  # DefraDB API (internal network access)
       - "9182:9182"  # GraphQL Playground
-      - "9171:9171"  # P2P networking (still needs external access)
+      - "9171:9171/udp"  # P2P networking (still needs external access)
       - "8080:8080" # Health + status routes
     volumes:
       - /srv/data/defradb:/app/.defra
@@ -202,6 +203,7 @@ services:
       - ./config.yaml:/app/config.yaml:ro
     environment:
       - DEFRA_URL=0.0.0.0:9181
+      - DEFRADB_P2P_PINC_HUBS=${DEFRADB_P2P_PINC_HUBS:-} # 04.<hex>@<ip:port>, comma separated. Empty keeps the config's pinc_hubs.
       - GOMEMLIMIT=14GiB
       - LOG_LEVEL=info
       - LOG_SOURCE=false

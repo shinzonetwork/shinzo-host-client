@@ -1,6 +1,7 @@
 package host
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -32,6 +33,7 @@ import (
 	"github.com/shinzonetwork/shinzo-host-client/config"
 	"github.com/shinzonetwork/shinzo-host-client/pkg/chain"
 	"github.com/shinzonetwork/shinzo-host-client/pkg/defradb"
+	node "github.com/shinzonetwork/shinzo-host-client/pkg/defrasdk"
 	"github.com/shinzonetwork/shinzo-host-client/pkg/logger"
 	"github.com/shinzonetwork/shinzo-host-client/pkg/pruner"
 	localschema "github.com/shinzonetwork/shinzo-host-client/pkg/schema"
@@ -40,8 +42,6 @@ import (
 	"github.com/shinzonetwork/shinzo-host-client/pkg/view"
 	"github.com/shinzonetwork/viewbundle-go"
 	"github.com/sourcenetwork/defradb/client"
-	defradbHttp "github.com/sourcenetwork/defradb/http"
-	"github.com/sourcenetwork/defradb/node"
 	"github.com/stretchr/testify/require"
 )
 
@@ -1772,7 +1772,7 @@ func TestHost_Close_Full(t *testing.T) {
 func TestStartHosting_ServesEnabledChains(t *testing.T) {
 	const (
 		other     = "Testchain__Devnet"
-		otherPeer = "/ip4/10.0.0.2/tcp/9171/p2p/12D3KooWNgg9VnEWeaoJYg5J2ehi9Ktfsxyise2Hkf4Mb12CaG6H"
+		otherPeer = "04.cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd@10.0.0.2:9171"
 	)
 	listener, err := net.Listen("tcp", testLoopbackAddr)
 	require.NoError(t, err)
@@ -1878,7 +1878,7 @@ func TestStartHosting_RefusesDriftedStore(t *testing.T) {
 func TestStartHosting_LeavesOutUnansweredChain(t *testing.T) {
 	const (
 		other     = "Testchain__Devnet"
-		otherPeer = "/ip4/10.0.0.2/tcp/9171/p2p/12D3KooWNgg9VnEWeaoJYg5J2ehi9Ktfsxyise2Hkf4Mb12CaG6H"
+		otherPeer = "04.cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd@10.0.0.2:9171"
 	)
 	listener, err := net.Listen("tcp", testLoopbackAddr)
 	require.NoError(t, err)
@@ -2063,10 +2063,17 @@ func TestStartHosting_ServesAPIAfterTables(t *testing.T) {
 		require.NoError(t, h.Close(ctx))
 	})
 
-	api, err := defradbHttp.NewClient(apiAddr)
+	body, err := json.Marshal(map[string]string{"query": "{ " + testCollections.Block.Name + " { __typename } }"})
 	require.NoError(t, err)
-	result := api.ExecRequest(context.Background(), "{ "+testCollections.Block.Name+" { __typename } }")
-	require.Empty(t, result.GQL.Errors)
+	resp, err := http.Post("http://"+apiAddr+node.GraphQLPath, "application/json", bytes.NewReader(body))
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	var result struct {
+		Errors []any `json:"errors"`
+	}
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&result))
+	require.Empty(t, result.Errors)
 }
 
 // A tokens-mode chain started through StartHosting verifies its consecutive signed heights from

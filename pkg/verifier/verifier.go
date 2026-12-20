@@ -14,8 +14,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	node "github.com/shinzonetwork/shinzo-host-client/pkg/defrasdk"
 	"github.com/sourcenetwork/defradb/client"
-	"github.com/sourcenetwork/defradb/node"
 
 	"github.com/shinzonetwork/shinzo-evidence-codec/rule"
 	"github.com/shinzonetwork/shinzo-host-client/pkg/chain"

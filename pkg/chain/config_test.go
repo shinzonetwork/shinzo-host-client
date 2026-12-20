@@ -58,15 +58,15 @@ func TestValidate(t *testing.T) {
 		{
 			"generator peers in each accepted form",
 			[]Config{{Prefix: EthereumMainnet, Generators: []Generator{
-				{URL: "http://10.0.0.5:8080", Peer: "/ip4/10.0.0.5/tcp/9171"},
-				{URL: "http://10.0.0.6:8080", Peer: "10.0.0.6:9171"},
-				{URL: "http://10.0.0.7:8080", Peer: "10.0.0.7"},
+				{URL: "http://10.0.0.5:8080", Peer: testPeerID + "@10.0.0.5:9171"},
+				{URL: "http://10.0.0.6:8080", Peer: testPeerID + "@[::1]:9171"},
+				{URL: "http://10.0.0.7:8080", Peer: testPeerID + "@gen.example.com:9174"},
 				{URL: "http://10.0.0.8:8080", Peer: "  "},
 			}}},
 			nil,
 		},
-		{"generator peer with a host name", []Config{{Prefix: EthereumMainnet, Generators: []Generator{{URL: "http://10.0.0.5:8080", Peer: "gen.example.com:9171"}}}}, ErrInvalidGeneratorPeer},
-		{"generator peer with a bad multiaddr", []Config{{Prefix: EthereumMainnet, Generators: []Generator{{URL: "http://10.0.0.5:8080", Peer: "/ip4/10.0.0.5/tcpp/9171"}}}}, ErrInvalidGeneratorPeer},
+		{"generator peer in the old libp2p form", []Config{{Prefix: EthereumMainnet, Generators: []Generator{{URL: "http://10.0.0.5:8080", Peer: "/ip4/10.0.0.5/tcp/9171/p2p/12D3KooWHKLTdcAAYyemqPmenzkJ3tco9G7K7hXjAxqLbp424C3g"}}}}, ErrInvalidGeneratorPeer},
+		{"generator peer without an id", []Config{{Prefix: EthereumMainnet, Generators: []Generator{{URL: "http://10.0.0.5:8080", Peer: "10.0.0.5:9171"}}}}, ErrInvalidGeneratorPeer},
 		{"full mode named", []Config{{Prefix: EthereumMainnet, Mode: ModeFull}}, nil},
 		{"tokens mode on two chains", []Config{tokens(EthereumMainnet, "eip155:1"), tokens("Bsc__Mainnet", "eip155:56")}, nil},
 		{"unknown mode", []Config{{Prefix: EthereumMainnet, Mode: "logs"}}, ErrInvalidMode},
@@ -93,6 +93,9 @@ func TestValidate(t *testing.T) {
 		})
 	}
 }
+
+// testPeerID is a pinc peer id: 04. and 64 lower-case hex digits.
+const testPeerID = "04.abababababababababababababababababababababababababababababababab"
 
 // A chain of each family the evidence codec checks is a valid config and a valid rule, so the host
 // can serve them together.

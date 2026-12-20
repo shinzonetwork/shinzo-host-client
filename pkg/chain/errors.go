@@ -6,8 +6,11 @@ var ( //nolint:revive
 	ErrInvalidPrefix        = errors.New("prefix must be <Name>__<Network>, each part an upper-case letter followed by letters or digits") //nolint:revive
 	ErrDuplicatePrefix      = errors.New("prefixes must differ ignoring case")                                                             //nolint:revive
 	ErrInvalidGeneratorURL  = errors.New("generator URL must be an http or https URL with a host")                                         //nolint:revive
-	ErrInvalidGeneratorPeer = errors.New("generator peer must be a multiaddr or an IP address with an optional port")                      //nolint:revive
-	ErrInvalidIPAddress     = errors.New("invalid IP address")                                                                             //nolint:revive
+	ErrInvalidGeneratorPeer = errors.New("generator peer must be 04.<hex>@<host[:port]>")                                                  //nolint:revive
+	ErrMissingPeerID        = errors.New("peer must be 04.<hex>@<host[:port]>")                                                            //nolint:revive
+	ErrInvalidPeerID        = errors.New("peer id must be 04. and 64 lower-case hex digits")                                               //nolint:revive
+	ErrLibp2pPeer           = errors.New("libp2p addresses no longer work: use 04.<hex>@<host:port> with the id the peer now reports")     //nolint:revive
+	ErrInvalidIPAddress     = errors.New("invalid IP address or host name")                                                                //nolint:revive
 	ErrInvalidMaxBlocks     = errors.New("max_blocks must not be negative")                                                                //nolint:revive
 	ErrInvalidMode          = errors.New("mode must be full or tokens")                                                                    //nolint:revive
 	ErrTokenKeyInFullMode   = errors.New("only a tokens-mode chain takes this key")                                                        //nolint:revive

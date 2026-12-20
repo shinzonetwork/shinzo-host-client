@@ -45,20 +45,20 @@ func TestRetentionRuleFloor(t *testing.T) {
 		namedCollection{name: chain.EthereumMainnet, id: "chain-id"},
 	}
 	tests := []struct {
-		name         string
-		cutoff       int64
-		unresolved   bool
-		collectionID string
-		wantField    string
-		wantOK       bool
+		name       string
+		cutoff     int64
+		unresolved bool
+		collection string
+		wantField  string
+		wantOK     bool
 	}{
-		{name: "block", cutoff: 100, collectionID: "block-id", wantField: "number", wantOK: true},
-		{name: "dependent", cutoff: 100, collectionID: "log-id", wantField: "blockNumber", wantOK: true},
-		{name: "dependent on its own height field", cutoff: 100, collectionID: "snapshot-id", wantField: "endBlock", wantOK: true},
-		{name: "no cutoff set", collectionID: "block-id", wantField: "number", wantOK: true},
-		{name: "collections not resolved", cutoff: 100, unresolved: true, collectionID: "block-id"},
-		{name: "collection not pruned", cutoff: 100, collectionID: "chain-id"},
-		{name: "height field missing", cutoff: 100, collectionID: "tx-id"},
+		{name: "block", cutoff: 100, collection: testCollections.Block.Name, wantField: "number", wantOK: true},
+		{name: "dependent", cutoff: 100, collection: testCollections.Log.Name, wantField: "blockNumber", wantOK: true},
+		{name: "dependent on its own height field", cutoff: 100, collection: testCollections.SnapshotSignature.Name, wantField: "endBlock", wantOK: true},
+		{name: "no cutoff set", collection: testCollections.Block.Name, wantField: "number", wantOK: true},
+		{name: "collections not resolved", cutoff: 100, unresolved: true, collection: testCollections.Block.Name},
+		{name: "collection not pruned", cutoff: 100, collection: chain.EthereumMainnet},
+		{name: "height field missing", cutoff: 100, collection: testCollections.Transaction.Name},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -71,7 +71,7 @@ func TestRetentionRuleFloor(t *testing.T) {
 			}
 			cutoff.Raise(tt.cutoff)
 
-			field, floor, ok := r.RetentionFloor(tt.collectionID)
+			field, floor, ok := r.RetentionFloor(tt.collection)
 
 			require.Equal(t, tt.wantOK, ok)
 			require.Equal(t, tt.wantField, field)
@@ -127,14 +127,14 @@ func TestStartHostingPrunesEachChainAgainstItsOwnCutoff(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, col.AddDocument(ctx, doc))
 		}
-		blockTables[prefix] = col.CollectionID()
+		blockTables[prefix] = col.Name()
 	}
 	want := map[string]int64{chain.EthereumMainnet: 8, other: 15}
 	requireFloors := func(h *Host) {
 		t.Helper()
 		require.Eventually(t, func() bool {
 			for prefix, floor := range want {
-				field, got, ok := h.DefraNode.RetentionRule.RetentionFloor(blockTables[prefix])
+				field, got, ok := h.retentionRule.RetentionFloor(blockTables[prefix])
 				if !ok || field != "number" || got != floor {
 					return false
 				}

@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,10 +14,11 @@ import (
 	"strings"
 	"time"
 
+	node "github.com/shinzonetwork/shinzo-host-client/pkg/defrasdk"
+	"github.com/shinzonetwork/shinzo-host-client/pkg/logger"
 	"github.com/shinzonetwork/viewbundle-go"
 	"github.com/sourcenetwork/defradb/client"
 	"github.com/sourcenetwork/defradb/client/options"
-	"github.com/sourcenetwork/defradb/node"
 	"github.com/sourcenetwork/lens/host-go/config/model"
 )
 
@@ -130,7 +132,10 @@ func (v *View) SubscribeTo(ctx context.Context, defraNode *node.Node) error {
 	}
 
 	err = defraNode.DB.AddP2PCollections(ctx, []string{v.Name})
-	if err != nil {
+	if errors.Is(err, node.ErrHubJoinPending) {
+		// The subscription is stored and the node keeps retrying the join.
+		logger.Sugar.Warnf("View %s: %v", v.Name, err)
+	} else if err != nil {
 		return fmt.Errorf("error subscribing to collection %s: %w", v.Name, err)
 	}
 

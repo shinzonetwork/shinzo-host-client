@@ -9,11 +9,11 @@ import (
 	"github.com/shinzonetwork/shinzo-host-client/pkg/pruner"
 )
 
-// RetentionRule is the client.RetentionRule for the collections the pruners delete by height. A
-// collection's floor is its chain's pruner cutoff.
+// RetentionRule gives the replication filter the floor of each collection the pruners delete by
+// height. A collection's floor is its chain's pruner cutoff.
 type RetentionRule struct {
 	chains []prunedChain
-	// floors maps a collection ID to the field holding its documents' block height and its chain's
+	// floors maps a collection name to the field holding its documents' block height and its chain's
 	// cutoff.
 	floors atomic.Pointer[map[string]collectionFloor]
 }
@@ -36,9 +36,8 @@ func NewRetentionRule(chains []prunedChain) *RetentionRule {
 	return &RetentionRule{chains: chains}
 }
 
-// ResolveCollections maps the IDs of the chains' pruned collections among cols to their height fields
-// and cutoffs, and returns the names of those it mapped. The rule is asked about collection IDs,
-// which exist only once the schema is applied. A collection whose height field is missing or not an
+// ResolveCollections maps the names of the chains' pruned collections among cols to their height
+// fields and cutoffs, and returns the names of those it mapped. A collection whose height field is missing or not an
 // integer is left out, because the rule would refuse all its documents as having no height.
 func (r *RetentionRule) ResolveCollections(cols []client.Collection) []string {
 	byName := make(map[string]collectionFloor)
@@ -60,21 +59,21 @@ func (r *RetentionRule) ResolveCollections(cols []client.Collection) []string {
 			logger.Sugar.Warnf("Retention rule skips %s: it has no integer field %s", col.Name(), f.field)
 			continue
 		}
-		floors[col.CollectionID()] = f
+		floors[col.Name()] = f
 		names = append(names, col.Name())
 	}
 	r.floors.Store(&floors)
 	return names
 }
 
-// RetentionFloor implements client.RetentionRule. A collection's floor is zero until its chain's
+// RetentionFloor implements defradb.RetentionRule. A collection's floor is zero until its chain's
 // pruner first sets its cutoff.
-func (r *RetentionRule) RetentionFloor(collectionID string) (string, int64, bool) {
+func (r *RetentionRule) RetentionFloor(collectionName string) (string, int64, bool) {
 	floors := r.floors.Load()
 	if floors == nil {
 		return "", 0, false
 	}
-	f, ok := (*floors)[collectionID]
+	f, ok := (*floors)[collectionName]
 	if !ok {
 		return "", 0, false
 	}

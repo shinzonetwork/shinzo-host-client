@@ -9,8 +9,8 @@ import (
 	"net/url"
 	"time"
 
+	node "github.com/shinzonetwork/shinzo-host-client/pkg/defrasdk"
 	"github.com/shinzonetwork/shinzo-host-client/pkg/view"
-	"github.com/sourcenetwork/defradb/node"
 )
 
 // RPCClient queries the Shinzo Hub's Cosmos LCD (REST gateway) for the

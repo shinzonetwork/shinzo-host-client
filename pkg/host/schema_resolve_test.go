@@ -506,3 +506,21 @@ func TestChainsApplierNoChainAnswered(t *testing.T) {
 	require.ErrorIs(t, err, errNoChainEnabled)
 	require.ErrorIs(t, err, errNoGeneratorAnswered)
 }
+
+// The host starts while its only hub is down, with the chain enabled and its subscriptions stored.
+func TestChainsApplierHubDown(t *testing.T) {
+	ctx := context.Background()
+	cfg := *defradb.DefaultConfig
+	// Nothing answers here, so every topic join times out.
+	cfg.DefraDB.P2P.PincHubs = []string{strings.Repeat("ab", 32) + "@127.0.0.1:9"}
+	applier := &chainsApplier{chains: []chain.Config{{Prefix: chain.EthereumMainnet}}}
+
+	node, err := defradb.StartDefraInstanceWithTestConfig(t, &cfg, applier)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = node.Close(ctx) })
+
+	require.Equal(t, applier.chains, applier.enabled)
+	subscribed, err := node.DB.ListP2PCollections(ctx)
+	require.NoError(t, err)
+	require.ElementsMatch(t, chain.EVM(chain.EthereumMainnet).Subscribed(), subscribed)
+}

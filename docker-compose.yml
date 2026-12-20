@@ -17,7 +17,7 @@ services:
     ports:
       - "9181:9181"  # DefraDB API (internal network access)
       - "9182:9182"  # GraphQL Playground
-      - "9171:9171"  # P2P networking (still needs external access)
+      - "9171:9171/udp"  # P2P networking (still needs external access)
       - "8080:8080" # Health + status routes
     # volumes:
       # - <Mount_volume>/defradb:/app/.defra
@@ -26,6 +26,7 @@ services:
       # - <local_path>/config.yaml:/app/config.yaml:ro
     environment:
       - DEFRA_URL=0.0.0.0:9181
+      - DEFRADB_P2P_PINC_HUBS=${DEFRADB_P2P_PINC_HUBS:-} # 04.<hex>@<ip:port>, comma separated. Empty keeps the config's pinc_hubs.
       - GOMEMLIMIT=14GiB
       - LOG_LEVEL=info
       - LOG_SOURCE=false

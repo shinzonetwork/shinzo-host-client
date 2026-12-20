@@ -7,7 +7,7 @@ import (
 	"reflect"
 	"strings"
 
-	"github.com/sourcenetwork/defradb/node"
+	node "github.com/shinzonetwork/shinzo-host-client/pkg/defrasdk"
 )
 
 // queryClient provides a clean interface for executing GraphQL queries against DefraDB using the direct client.

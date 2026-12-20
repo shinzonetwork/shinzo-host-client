@@ -31,7 +31,7 @@ func TestFindCoveringSnapshots_NoOverlap(t *testing.T) {
 		{Start: 200, End: 300},
 	}
 
-	result := findCoveringSnapshots(available, ranges, 0, 0)
+	result := findCoveringSnapshots(available, ranges, nil)
 	require.Empty(t, result)
 }
 
@@ -44,7 +44,7 @@ func TestFindCoveringSnapshots_FullOverlap(t *testing.T) {
 		{Start: 100, End: 250},
 	}
 
-	result := findCoveringSnapshots(available, ranges, 0, 0)
+	result := findCoveringSnapshots(available, ranges, nil)
 	require.Len(t, result, 2)
 	// Sorted by start block
 	require.Equal(t, testSnapshotSecond, result[0].Filename)
@@ -61,7 +61,7 @@ func TestFindCoveringSnapshots_AlreadyImported(t *testing.T) {
 	}
 
 	// existingMin=100, existingMax=200 means snap-100-200 is already fully in DB
-	result := findCoveringSnapshots(available, ranges, 100, 200)
+	result := findCoveringSnapshots(available, ranges, map[string]bool{"snapshot:100-200": true})
 	require.Len(t, result, 1)
 	require.Equal(t, testSnapName300_400, result[0].Filename)
 }
@@ -75,7 +75,7 @@ func TestFindCoveringSnapshots_UnsignedFiltered(t *testing.T) {
 		{Start: 100, End: 300},
 	}
 
-	result := findCoveringSnapshots(available, ranges, 0, 0)
+	result := findCoveringSnapshots(available, ranges, nil)
 	require.Len(t, result, 1)
 	require.Equal(t, testSnapName200_300, result[0].Filename)
 }
@@ -90,7 +90,7 @@ func TestFindCoveringSnapshots_DeduplicationByFilename(t *testing.T) {
 		{Start: 150, End: 250},
 	}
 
-	result := findCoveringSnapshots(available, ranges, 0, 0)
+	result := findCoveringSnapshots(available, ranges, nil)
 	require.Len(t, result, 1)
 	require.Equal(t, testSnapshotSecond, result[0].Filename)
 }
@@ -105,7 +105,7 @@ func TestFindCoveringSnapshots_SortedByStartBlock(t *testing.T) {
 		{Start: 50, End: 500},
 	}
 
-	result := findCoveringSnapshots(available, ranges, 0, 0)
+	result := findCoveringSnapshots(available, ranges, nil)
 	require.Len(t, result, 3)
 	require.Equal(t, int64(100), result[0].StartBlock)
 	require.Equal(t, int64(200), result[1].StartBlock)
@@ -117,7 +117,7 @@ func TestFindCoveringSnapshots_EmptyAvailable(t *testing.T) {
 		{Start: 100, End: 200},
 	}
 
-	result := findCoveringSnapshots(nil, ranges, 0, 0)
+	result := findCoveringSnapshots(nil, ranges, nil)
 	require.Empty(t, result)
 }
 
@@ -126,12 +126,12 @@ func TestFindCoveringSnapshots_EmptyRanges(t *testing.T) {
 		{Filename: testSnapshotSecond, StartBlock: 100, EndBlock: 200, Signed: true, Signature: &snapshot.SignatureData{}},
 	}
 
-	result := findCoveringSnapshots(available, nil, 0, 0)
+	result := findCoveringSnapshots(available, nil, nil)
 	require.Empty(t, result)
 }
 
 func TestFindCoveringSnapshots_PartiallyImportedStillIncluded(t *testing.T) {
-	// A snapshot that extends beyond the existing range should still be included
+	// A snapshot that extends beyond an imported one should still be included
 	available := []snapshot.Info{
 		{Filename: "snap-50-300.tar", StartBlock: 50, EndBlock: 300, Signed: true, Signature: &snapshot.SignatureData{}},
 	}
@@ -140,22 +140,9 @@ func TestFindCoveringSnapshots_PartiallyImportedStillIncluded(t *testing.T) {
 	}
 
 	// existing range 100-200, but snapshot 50-300 extends beyond both ends
-	result := findCoveringSnapshots(available, ranges, 100, 200)
+	result := findCoveringSnapshots(available, ranges, map[string]bool{"snapshot:100-200": true})
 	require.Len(t, result, 1)
 	require.Equal(t, "snap-50-300.tar", result[0].Filename)
-}
-
-func TestFindCoveringSnapshots_ExistingMaxZeroDoesNotSkip(t *testing.T) {
-	// When existingMax is 0, the "already imported" check is skipped entirely
-	available := []snapshot.Info{
-		{Filename: testSnapshotFirst, StartBlock: 1, EndBlock: 100, Signed: true, Signature: &snapshot.SignatureData{}},
-	}
-	ranges := []hostConfig.BlockRange{
-		{Start: 1, End: 100},
-	}
-
-	result := findCoveringSnapshots(available, ranges, 0, 0)
-	require.Len(t, result, 1)
 }
 
 func TestFindCoveringSnapshots_SnapshotEndBeforeRangeStart(t *testing.T) {
@@ -166,7 +153,7 @@ func TestFindCoveringSnapshots_SnapshotEndBeforeRangeStart(t *testing.T) {
 		{Start: 100, End: 200},
 	}
 
-	result := findCoveringSnapshots(available, ranges, 0, 0)
+	result := findCoveringSnapshots(available, ranges, nil)
 	require.Empty(t, result)
 }
 
@@ -178,7 +165,7 @@ func TestFindCoveringSnapshots_SnapshotStartAfterRangeEnd(t *testing.T) {
 		{Start: 100, End: 200},
 	}
 
-	result := findCoveringSnapshots(available, ranges, 0, 0)
+	result := findCoveringSnapshots(available, ranges, nil)
 	require.Empty(t, result)
 }
 
@@ -191,7 +178,7 @@ func TestFindCoveringSnapshots_BoundaryOverlap(t *testing.T) {
 		{Start: 100, End: 200},
 	}
 
-	result := findCoveringSnapshots(available, ranges, 0, 0)
+	result := findCoveringSnapshots(available, ranges, nil)
 	require.Len(t, result, 1)
 }
 
@@ -206,7 +193,7 @@ func TestFindCoveringSnapshots_MultipleRangesMultipleSnapshots(t *testing.T) {
 		{Start: 250, End: 350},
 	}
 
-	result := findCoveringSnapshots(available, ranges, 0, 0)
+	result := findCoveringSnapshots(available, ranges, nil)
 	require.Len(t, result, 2)
 	require.Equal(t, testSnapshotFirst, result[0].Filename)
 	require.Equal(t, testSnapName200_300, result[1].Filename)
@@ -378,22 +365,6 @@ func TestBootstrapFromSnapshots_DownloadFails(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// getExistingBlockRange
-// ---------------------------------------------------------------------------
-
-func TestGetExistingBlockRange_EmptyDB(t *testing.T) {
-	ctx := context.Background()
-
-	defraNode, err := defradb.StartDefraInstanceWithTestConfig(t, defradb.DefaultConfig, testSchemaApplier)
-	require.NoError(t, err)
-	defer func() { _ = defraNode.Close(ctx) }()
-
-	minBlock, maxBlock := getExistingBlockRange(ctx, defraNode, testCollections.Block.Name)
-	require.Equal(t, int64(0), minBlock)
-	require.Equal(t, int64(0), maxBlock)
-}
-
-// ---------------------------------------------------------------------------
 // createSnapshotAttestation
 // ---------------------------------------------------------------------------
 
@@ -448,62 +419,6 @@ func TestCreateSnapshotAttestation_RecordFormat(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// getExistingBlockRange - with blocks in DB
-// ---------------------------------------------------------------------------
-
-func TestGetExistingBlockRange_WithBlocksInDB(t *testing.T) {
-	ctx := context.Background()
-
-	defraNode, err := defradb.StartDefraInstanceWithTestConfig(t, defradb.DefaultConfig, testSchemaApplier)
-	require.NoError(t, err)
-	defer func() { _ = defraNode.Close(ctx) }()
-
-	// Insert some blocks with different block numbers
-	for _, num := range []int{10, 20, 30} {
-		mutation := fmt.Sprintf(`mutation {
-			add_Ethereum__Mainnet__Block(input: {
-				hash: "0xhash%d",
-				number: %d,
-				timestamp: "2025-01-01T00:00:00Z"
-			}) {
-				_docID
-			}
-		}`, num, num)
-		result := defraNode.DB.ExecRequest(ctx, mutation)
-		require.Empty(t, result.GQL.Errors, "failed to insert block %d", num)
-	}
-
-	minBlock, maxBlock := getExistingBlockRange(ctx, defraNode, testCollections.Block.Name)
-	require.Equal(t, int64(10), minBlock)
-	require.Equal(t, int64(30), maxBlock)
-}
-
-func TestGetExistingBlockRange_SingleBlock(t *testing.T) {
-	ctx := context.Background()
-
-	defraNode, err := defradb.StartDefraInstanceWithTestConfig(t, defradb.DefaultConfig, testSchemaApplier)
-	require.NoError(t, err)
-	defer func() { _ = defraNode.Close(ctx) }()
-
-	// Insert a single block
-	mutation := `mutation {
-		add_Ethereum__Mainnet__Block(input: {
-			hash: "0xsingleblockhash",
-			number: 42,
-			timestamp: "2025-01-01T00:00:00Z"
-		}) {
-			_docID
-		}
-	}`
-	result := defraNode.DB.ExecRequest(ctx, mutation)
-	require.Empty(t, result.GQL.Errors)
-
-	minBlock, maxBlock := getExistingBlockRange(ctx, defraNode, testCollections.Block.Name)
-	require.Equal(t, int64(42), minBlock)
-	require.Equal(t, int64(42), maxBlock)
-}
-
-// ---------------------------------------------------------------------------
 // createSnapshotAttestation - success path (verify attestation is posted)
 // ---------------------------------------------------------------------------
 
@@ -549,8 +464,7 @@ func TestFindCoveringSnapshots_AllAlreadyImported(t *testing.T) {
 		{Start: 1, End: 500},
 	}
 
-	// Existing range 50-300 covers everything
-	result := findCoveringSnapshots(available, ranges, 50, 300)
+	result := findCoveringSnapshots(available, ranges, map[string]bool{"snapshot:100-150": true, "snapshot:200-250": true})
 	require.Empty(t, result)
 }
 
@@ -565,9 +479,9 @@ func TestFindCoveringSnapshots_MixedSignedAndExisting(t *testing.T) {
 		{Start: 1, End: 200},
 	}
 
-	// Existing range 100-110 means snap-100-110 is already imported
+	// snap-100-110 is already imported
 	// snap-60-80 is unsigned so skipped
-	result := findCoveringSnapshots(available, ranges, 100, 110)
+	result := findCoveringSnapshots(available, ranges, map[string]bool{"snapshot:100-110": true})
 	require.Len(t, result, 2)
 	require.Equal(t, "snap-10-50.tar", result[0].Filename)
 	require.Equal(t, "snap-90-120.tar", result[1].Filename)
@@ -639,4 +553,39 @@ func TestBootstrapFromSnapshots_DownloadSucceeds_ImportFails(t *testing.T) {
 	// Download succeeds but import will fail due to invalid tar format
 	// This exercises the download+import path without panicking
 	bootstrapFromSnapshots(ctx, defraNode, testCollections, cfg)
+}
+
+// A crash mid import leaves the snapshot's blocks without its other docs, so only the attestation,
+// written last, marks a snapshot as imported.
+func TestResolveNeededSnapshots_OnlyAttestedAreSkipped(t *testing.T) {
+	ctx := context.Background()
+	defraNode, err := defradb.StartDefraInstanceWithTestConfig(t, defradb.DefaultConfig, testSchemaApplier)
+	require.NoError(t, err)
+	defer func() { _ = defraNode.Close(ctx) }()
+
+	for _, num := range []int{1, 100} {
+		result := defraNode.DB.ExecRequest(ctx, fmt.Sprintf(`mutation {
+			add_Ethereum__Mainnet__Block(input: {hash: "0xhash%d", number: %d, timestamp: "2025-01-01T00:00:00Z"}) { _docID }
+		}`, num, num))
+		require.Empty(t, result.GQL.Errors)
+	}
+	svr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{testSnapshotsPathQS: []snapshot.Info{
+			{Filename: testSnapshotFirst, StartBlock: 1, EndBlock: 100, Signed: true, Signature: &snapshot.SignatureData{}},
+		}})
+	}))
+	defer svr.Close()
+	cfg := hostConfig.SnapshotConfig{IndexerURL: svr.URL, HistoricalRanges: []hostConfig.BlockRange{{Start: 1, End: 100}}}
+	attestations := testCollections.AttestationRecord.Name
+
+	needed, _, err := resolveNeededSnapshots(ctx, defraNode, attestations, cfg)
+	require.NoError(t, err)
+	require.Len(t, needed, 1)
+
+	createSnapshotAttestation(ctx, defraNode, attestations, &snapshot.SignatureData{
+		StartBlock: 1, EndBlock: 100, SignatureIdentity: testSignerName, BlockSigMerkleRoots: []string{testMerkleRoot1},
+	})
+	needed, _, err = resolveNeededSnapshots(ctx, defraNode, attestations, cfg)
+	require.NoError(t, err)
+	require.Empty(t, needed)
 }

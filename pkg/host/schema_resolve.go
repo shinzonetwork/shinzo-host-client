@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
+	node "github.com/shinzonetwork/shinzo-host-client/pkg/defrasdk"
 	"github.com/sourcenetwork/defradb/client"
-	"github.com/sourcenetwork/defradb/node"
 
 	"github.com/shinzonetwork/shinzo-host-client/config"
 	"github.com/shinzonetwork/shinzo-host-client/pkg/chain"
@@ -82,7 +82,11 @@ func (a *chainsApplier) ApplySchema(ctx context.Context, n *node.Node) error {
 		if err != nil {
 			return err
 		}
-		if err := n.DB.AddP2PCollections(ctx, collections.Subscribed()); err != nil {
+		err = n.DB.AddP2PCollections(ctx, collections.Subscribed())
+		if errors.Is(err, node.ErrHubJoinPending) {
+			// The subscription is stored and the node keeps retrying the join.
+			logger.Sugar.Warnf("Chain %s: %v", c.Prefix, err)
+		} else if err != nil {
 			return fmt.Errorf("subscribe %s: %w", c.Prefix, err)
 		}
 		enabled = append(enabled, c)

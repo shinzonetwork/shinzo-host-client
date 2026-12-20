@@ -6,9 +6,9 @@ import (
 	"sync"
 
 	gocid "github.com/ipfs/go-cid"
+	node "github.com/shinzonetwork/shinzo-host-client/pkg/defrasdk"
 	"github.com/shinzonetwork/shinzo-host-client/pkg/logger"
 	"github.com/sourcenetwork/defradb/crypto"
-	"github.com/sourcenetwork/defradb/node"
 )
 
 // BlockSignature represents a block signature from an indexer.

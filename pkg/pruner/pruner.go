@@ -17,9 +17,9 @@ import (
 	"time"
 
 	"github.com/shinzonetwork/shinzo-host-client/pkg/chain"
+	node "github.com/shinzonetwork/shinzo-host-client/pkg/defrasdk"
 	"github.com/shinzonetwork/shinzo-host-client/pkg/logger"
 	"github.com/sourcenetwork/defradb/client"
-	"github.com/sourcenetwork/defradb/node"
 )
 
 const (
@@ -38,6 +38,8 @@ var (
 	errStopped = errors.New("pruner stopped")
 	// errUnreadableRow reports a row whose height or docID does not read as expected.
 	errUnreadableRow = errors.New("row without a readable height or docID")
+	// errNoPurge reports a collection that cannot purge documents.
+	errNoPurge = errors.New("collection does not support purge")
 )
 
 // stopping reports why further work should be abandoned, or nil to carry on.
@@ -552,8 +554,13 @@ func (p *Pruner) purgeByDocIDs(ctx context.Context, collectionName string, docID
 		if err != nil {
 			return 0, fmt.Errorf("failed to get collection %s: %w", collectionName, err)
 		}
+		// PurgeByDocIDs is on the SDK's collection, not v1.2.0's client.Collection.
+		sdkCol, ok := col.(*node.Collection)
+		if !ok {
+			return 0, fmt.Errorf("collection %s: %w", collectionName, errNoPurge)
+		}
 		purge = func(ctx context.Context, ids []client.DocID) error {
-			return col.PurgeByDocIDs(ctx, ids, p.cfg.PruneHistory)
+			return sdkCol.PurgeByDocIDs(ctx, ids, p.cfg.PruneHistory)
 		}
 	}
 
