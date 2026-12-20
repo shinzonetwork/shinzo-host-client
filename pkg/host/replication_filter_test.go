@@ -3,10 +3,14 @@ package host
 import (
 	"context"
 	"net"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/shinzonetwork/shinzo-host-client/config"
+	"github.com/shinzonetwork/shinzo-host-client/pkg/chain"
+	"github.com/sourcenetwork/defradb/client"
 	"github.com/stretchr/testify/require"
 )
 
@@ -222,6 +226,22 @@ func TestAllowReplication(t *testing.T) {
 			fields:     map[string]any{gqlFieldTo: "0xabc", gqlFieldBlockNumber: uint64(50)},
 			want:       false,
 		},
+		{
+			name: "collection the filter has not resolved",
+			cfg: config.EventFilterConfig{
+				Enabled: true,
+				Mode:    filterModeAllowlist,
+				Groups: []config.FilterGroup{
+					{
+						Enabled:   true,
+						Contracts: []config.ContractFilter{{Address: "0xABC", Types: []string{colTypeTransaction}}},
+					},
+				},
+			},
+			collection: "Ethereum__Mainnet__Unknown",
+			fields:     map[string]any{gqlFieldFrom: "0xdef", gqlFieldTo: "0xdef"},
+			want:       true,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -253,6 +273,56 @@ func TestAllowReplication_BeforeCollectionsResolved(t *testing.T) {
 	fields := map[string]any{gqlFieldTo: "0xDEF", gqlFieldBlockNumber: uint64(50), gqlFieldNumber: uint64(50)}
 	for _, name := range []string{testCollections.Block.Name, testCollections.BlockSignature.Name, testCollections.Transaction.Name} {
 		require.True(t, f.AllowReplication(context.Background(), name, "docID", fields), name)
+	}
+}
+
+// On a Tron chain a contract matches in every form the chain stores its address in, and an internal
+// transfer matches on either of its addresses.
+func TestAllowReplication_Tron(t *testing.T) {
+	tron := chain.Tron("Tron__Mainnet")
+	usdt := "a614f803b6fd780986a42c78ec9c7f77e6ded13c"
+	logContract := strings.Repeat("22", 20)
+	other := strings.Repeat("11", 20)
+	transfer := "ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
+	otherTopic := strings.Repeat("ab", 32)
+	groups := []config.FilterGroup{{
+		Enabled: true,
+		Contracts: []config.ContractFilter{
+			{Address: "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t", Types: []string{colTypeTransaction}},
+			{Address: "41" + logContract, Types: []string{colTypeLog}},
+		},
+		Topics: []config.TopicFilter{{Topic0: "0x" + transfer}},
+	}}
+	cases := []struct {
+		name       string
+		mode       string
+		collection string
+		fields     map[string]any
+		want       bool
+	}{
+		{"transaction to the base58 contract", filterModeAllowlist, tron.Transaction.Name, map[string]any{gqlFieldTo: "41" + usdt}, true},
+		{"transaction to another contract", filterModeAllowlist, tron.Transaction.Name, map[string]any{gqlFieldTo: "41" + other}, false},
+		{"log of the base58 contract by cascade", filterModeAllowlist, tron.Log.Name, map[string]any{gqlFieldAddress: usdt, gqlFieldTopics: []any{otherTopic}}, true},
+		{"log of the contract written with 41", filterModeAllowlist, tron.Log.Name, map[string]any{gqlFieldAddress: logContract, gqlFieldTopics: []any{otherTopic}}, true},
+		{"log with the topic written with 0x", filterModeAllowlist, tron.Log.Name, map[string]any{gqlFieldAddress: other, gqlFieldTopics: []any{transfer}}, true},
+		{"log of another contract", filterModeAllowlist, tron.Log.Name, map[string]any{gqlFieldAddress: other, gqlFieldTopics: []any{otherTopic}}, false},
+		{"internal transfer from the contract", filterModeAllowlist, tron.InternalTransfer.Name, map[string]any{gqlFieldFrom: "41" + usdt, gqlFieldTo: "41" + other}, true},
+		{"internal transfer to the contract", filterModeAllowlist, tron.InternalTransfer.Name, map[string]any{gqlFieldFrom: "41" + other, gqlFieldTo: "41" + usdt}, true},
+		{"internal transfer between other accounts", filterModeAllowlist, tron.InternalTransfer.Name, map[string]any{gqlFieldFrom: "41" + other, gqlFieldTo: "41" + other}, false},
+		{"collection the filter has not resolved", filterModeAllowlist, "Tron__Mainnet__Unknown", map[string]any{gqlFieldAddress: other}, true},
+		{"blocklisted internal transfer to the contract", filterModeBlocklist, tron.InternalTransfer.Name, map[string]any{gqlFieldFrom: "41" + other, gqlFieldTo: "41" + usdt}, false},
+		{"internal transfer between other accounts in a blocklist", filterModeBlocklist, tron.InternalTransfer.Name, map[string]any{gqlFieldFrom: "41" + other, gqlFieldTo: "41" + other}, true},
+	}
+	var cols []client.Collection
+	for _, name := range []string{tron.Transaction.Name, tron.Log.Name, tron.InternalTransfer.Name} {
+		cols = append(cols, namedCollection{name: name, id: name})
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := NewEventReplicationFilter(config.EventFilterConfig{Enabled: true, Mode: c.mode, CascadeFilters: true, Groups: groups}, tron)
+			f.ResolveCollections(cols)
+			require.Equal(t, c.want, f.AllowReplication(context.Background(), c.collection, "docID", c.fields))
+		})
 	}
 }
 
@@ -294,6 +364,50 @@ func TestStartHostingResolvesTheFilterCollections(t *testing.T) {
 	require.NotNil(t, filter)
 	require.True(t, filter.AllowReplication(ctx, col.Name(), "docID", map[string]any{gqlFieldTo: "0xABC"}))
 	require.False(t, filter.AllowReplication(ctx, col.Name(), "docID", map[string]any{gqlFieldTo: "0xDEF"}))
+}
+
+// A Tron host's filter applies its rules to the Tron tables, internal transfers included.
+func TestStartHostingFiltersTronInternalTransfers(t *testing.T) {
+	ctx := context.Background()
+	listener, err := net.Listen("tcp", testLoopbackAddr)
+	require.NoError(t, err)
+	addr, ok := listener.Addr().(*net.TCPAddr)
+	require.True(t, ok)
+	require.NoError(t, listener.Close())
+	generator := httptest.NewServer(tronSchemaHandler(t))
+	t.Cleanup(generator.Close)
+
+	cfg := *DefaultConfig
+	cfg.DefraDB.Store.Path = t.TempDir()
+	cfg.DefraDB.URL = testLoopbackAddr
+	cfg.DefraDB.P2P.ListenAddr = "/ip4/127.0.0.1/tcp/0"
+	cfg.HostConfig.HealthServerPort = addr.Port
+	cfg.Chains = []chain.Config{{Prefix: "Tron__Mainnet", CAIP2: "tron:728126428", Generators: []chain.Generator{{URL: generator.URL}}}}
+	cfg.Shinzo.EventFilter = config.EventFilterConfig{
+		Enabled: true,
+		Mode:    filterModeAllowlist,
+		Groups: []config.FilterGroup{{
+			Enabled:   true,
+			Contracts: []config.ContractFilter{{Address: "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t", Types: []string{colTypeInternalTransfer}}},
+		}},
+	}
+
+	h, err := StartHosting(&cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		closeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		require.NoError(t, h.Close(closeCtx))
+	})
+
+	col, err := h.DefraNode.DB.GetCollectionByName(ctx, "Tron__Mainnet__InternalTransfer")
+	require.NoError(t, err)
+	filter := h.DefraNode.ReplicationFilter
+	require.NotNil(t, filter)
+	usdt := "41a614f803b6fd780986a42c78ec9c7f77e6ded13c"
+	other := "41" + strings.Repeat("11", 20)
+	require.True(t, filter.AllowReplication(ctx, col.Name(), "docID", map[string]any{gqlFieldFrom: usdt, gqlFieldTo: other}))
+	require.False(t, filter.AllowReplication(ctx, col.Name(), "docID", map[string]any{gqlFieldFrom: other, gqlFieldTo: other}))
 }
 
 // ---------------------------------------------------------------------------
@@ -706,7 +820,7 @@ func TestMatchesGroups(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			f := NewEventReplicationFilter(tt.cfg, testCollections)
 			require.NotNil(t, f)
-			got := f.matchesGroups(tt.address, tt.topics, tt.colType)
+			got := f.matchesGroups([]string{tt.address}, tt.topics, tt.colType)
 			require.Equal(t, tt.want, got)
 		})
 	}
@@ -1237,7 +1351,7 @@ func TestMatchesGroups_BlocklistNoEnabledGroups(t *testing.T) {
 	require.NotNil(t, f)
 
 	// Blocklist with no matching (all groups disabled) => !false => true
-	got := f.matchesGroups("0xABC", nil, colTypeTransaction)
+	got := f.matchesGroups([]string{"0xABC"}, nil, colTypeTransaction)
 	require.True(t, got)
 }
 

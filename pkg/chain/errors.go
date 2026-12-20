@@ -8,7 +8,7 @@ var ( //nolint:revive
 	ErrInvalidGeneratorURL  = errors.New("generator URL must be an http or https URL with a host")                                         //nolint:revive
 	ErrInvalidGeneratorPeer = errors.New("generator peer must be <hexid>@<ip[:port]>")                                                     //nolint:revive
 	ErrMissingPeerID        = errors.New("peer must be <hexid>@<ip[:port]>")                                                               //nolint:revive
-	ErrInvalidPeerID        = errors.New("peer id must be 64 lower-case hex digits")                                                       //nolint:revive
+	ErrInvalidPeerID        = errors.New("peer id must be 64 lower-case hex digits, after 04. for a hybrid key")                           //nolint:revive
 	ErrInvalidIPAddress     = errors.New("invalid IP address")                                                                             //nolint:revive
 	ErrInvalidMaxBlocks     = errors.New("max_blocks must not be negative")                                                                //nolint:revive
 	ErrInvalidMode          = errors.New("mode must be full or tokens")                                                                    //nolint:revive
@@ -17,4 +17,6 @@ var ( //nolint:revive
 	ErrInvalidStartBlock    = errors.New("start.block must not be negative")                                                               //nolint:revive
 	ErrInvalidStartHash     = errors.New("start.hash must be 0x followed by 64 lower-case hex digits")                                     //nolint:revive
 	ErrDuplicateCAIP2       = errors.New("caip2 must differ between chains")                                                               //nolint:revive
+	ErrInvalidFullModeCAIP2 = errors.New("a full-mode chain's caip2 must be eip155 or tron, a colon and the chain ID")                     //nolint:revive
+	ErrInvalidTronAddress   = errors.New("a base58 Tron address must hold 41, a 20-byte account and their checksum")                       //nolint:revive
 )

@@ -22,6 +22,8 @@ func TestParsePeer(t *testing.T) {
 		wantErr error
 	}{
 		{desc: "pinc peer", addr: id + "@35.239.160.177:9171", want: id + "@35.239.160.177:9171"},
+		{desc: "hybrid id", addr: "04." + id + "@10.0.0.1:9171", want: "04." + id + "@10.0.0.1:9171"},
+		{desc: "unknown id tag", addr: "07." + id + "@10.0.0.1:9171", wantErr: ErrInvalidPeerID},
 		{desc: "another port", addr: id + "@10.0.0.1:4001", want: id + "@10.0.0.1:4001"},
 		{desc: "missing port gets the default", addr: id + "@35.239.160.177", want: id + "@35.239.160.177:9171"},
 		{desc: "IPv6 with port", addr: id + "@[::1]:9171", want: id + "@[::1]:9171"},

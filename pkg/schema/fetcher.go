@@ -27,6 +27,7 @@ var (
 	ErrSchemaForeignType         = fmt.Errorf("schema has a type outside the chain's prefix")
 	ErrSchemaHostOwnedType       = fmt.Errorf("schema declares a type the host owns")
 	ErrSchemaMissingType         = fmt.Errorf("schema is missing a collection the generator writes")
+	ErrSchemaTronTables          = fmt.Errorf("schema has Tron tables, so the chain needs caip2 tron:<chain id>")
 	ErrSchemaMissingIndexedField = fmt.Errorf("schema is missing a field the host indexes")
 	ErrSchemaUnindexedHeight     = fmt.Errorf("schema does not index a table's height field")
 	// ErrSchemaNoResponse marks a FetchSchema error that came from FetchResponse: the generator
@@ -68,7 +69,7 @@ func prepareSchema(resp Response, c chain.Collections) (string, error) {
 	if err := checkSchema(resp, c); err != nil {
 		return "", fmt.Errorf("check schema: %w", err)
 	}
-	withIndexes, err := applyHostIndexes(resp.Schema, c.Prefix, SchemaGraphQL)
+	withIndexes, err := applyHostIndexes(resp.Schema, c.Prefix, SchemaGraphQL+internalTransferIndexes)
 	if err != nil {
 		return "", fmt.Errorf("apply host indexes: %w", err)
 	}
@@ -133,6 +134,11 @@ func checkSchema(resp Response, c chain.Collections) error {
 	for _, col := range c.Generated() {
 		def := doc.Definitions.ForName(col.Name)
 		if def == nil {
+			// A Tron generator serves InternalTransfer in place of AccessListEntry.
+			internalTransfer := chain.Tron(c.Prefix).InternalTransfer.Name
+			if col.Name == c.AccessListEntry.Name && doc.Definitions.ForName(internalTransfer) != nil {
+				return fmt.Errorf("type %s: %w", internalTransfer, ErrSchemaTronTables)
+			}
 			return fmt.Errorf("type %s: %w", col.Name, ErrSchemaMissingType)
 		}
 		if !c.TokensMode() {

@@ -10,12 +10,17 @@ import (
 // DefaultP2PPort is the pinc port ParsePeer uses for an IP address given without one.
 const DefaultP2PPort = "9171"
 
-// peerIDLen is the length of a pinc peer id: the hex of a 32-byte Ed25519 public key.
-const peerIDLen = 64
+const (
+	// peerIDLen is the length of a pinc peer id without its tag.
+	peerIDLen = 64
+	// hybridTag starts the id of a node with a hybrid Ed25519 and ML-DSA-65 key, as defradb.rs
+	// nodes have. An id without a tag is an Ed25519 key.
+	hybridTag = "04."
+)
 
 // ParsePeer validates a pinc peer string, `<hexid>@<ip[:port]>`, for a bootstrap peer or a
 // generator's peer, and returns it normalized to `<hexid>@<ip:port>`. The id must be 64
-// lower-case hex digits; the address an IPv4 or IPv6 address with or without a port. A libp2p
+// lower-case hex digits, with or without hybridTag; the address an IPv4 or IPv6 address with or without a port. A libp2p
 // multiaddr with /p2p/<id> from a pre-pinc config is converted, and may name a host instead of an IP
 // address, which ResolvePeer looks up.
 func ParsePeer(addr string) (string, error) {
@@ -26,10 +31,11 @@ func ParsePeer(addr string) (string, error) {
 	if !ok {
 		return "", ErrMissingPeerID
 	}
-	if len(id) != peerIDLen || strings.ToLower(id) != id {
+	digits := strings.TrimPrefix(id, hybridTag)
+	if len(digits) != peerIDLen || strings.ToLower(digits) != digits {
 		return "", fmt.Errorf("peer id %s: %w", id, ErrInvalidPeerID)
 	}
-	if _, err := hex.DecodeString(id); err != nil {
+	if _, err := hex.DecodeString(digits); err != nil {
 		return "", fmt.Errorf("peer id %s: %w", id, ErrInvalidPeerID)
 	}
 

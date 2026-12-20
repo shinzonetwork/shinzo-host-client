@@ -11,7 +11,6 @@ import (
 
 	"github.com/shinzonetwork/shinzo-host-client/pkg/defradb"
 	node "github.com/sourcenetwork/defradb-go-sdk"
-	"github.com/sourcenetwork/defradb/client/options"
 	"github.com/stretchr/testify/require"
 )
 
@@ -36,19 +35,14 @@ func newLinkedNode(t *testing.T) *node.DB {
 	return n.DB
 }
 
-// newDevLinkedNode is a linkedSDL node in development mode, the only mode that serves BasicExport.
-func newDevLinkedNode(t *testing.T) *node.DB {
+// writeExport writes db's linkedSDL docs as the backup JSON ImportDocs reads, children first.
+func writeExport(t *testing.T, db *node.DB) string {
 	t.Helper()
-	ctx := context.Background()
-	nb := options.Node().SetDisableAPI(true).SetDisableP2P(true).SetEnableDevelopment(true)
-	nb.Store().SetPath(t.TempDir())
-	n, err := node.New(ctx, nb)
+	res := db.ExecRequest(context.Background(), `query { Entry { _docID address _txID } Tx { _docID hash } }`)
+	require.Empty(t, res.GQL.Errors)
+	raw, err := json.Marshal(res.GQL.Data)
 	require.NoError(t, err)
-	require.NoError(t, n.Start(ctx))
-	t.Cleanup(func() { _ = n.Close(ctx) })
-	_, err = n.DB.AddCollection(ctx, linkedSDL)
-	require.NoError(t, err)
-	return n.DB
+	return writePayload(t, string(raw))
 }
 
 // queryDocs returns each doc of col as field to string, sorted so runs compare.
@@ -101,7 +95,7 @@ func writePayload(t *testing.T, body string) string {
 func TestImportDocs_ExportRoundTrip(t *testing.T) {
 	// No t.Parallel: StartDefraInstanceWithTestConfig writes the shared DefaultConfig.
 	ctx := context.Background()
-	src := newDevLinkedNode(t)
+	src := newLinkedNode(t)
 	for _, m := range []string{
 		`mutation { add_Tx(input: {hash: "0x1"}) { _docID } }`,
 		`mutation { add_Tx(input: {hash: "0x2"}) { _docID } }`,
@@ -112,8 +106,7 @@ func TestImportDocs_ExportRoundTrip(t *testing.T) {
 		m := fmt.Sprintf(`mutation { add_Entry(input: {address: "0xa", tx: %q}) { _docID } }`, tx["_docID"])
 		require.Empty(t, src.ExecRequest(ctx, m).GQL.Errors)
 	}
-	export := filepath.Join(t.TempDir(), "export.json")
-	require.NoError(t, src.BasicExport(ctx, export))
+	export := writeExport(t, src)
 
 	dst := newLinkedNode(t)
 	n, err := ImportDocs(ctx, dst, export)
@@ -127,7 +120,7 @@ func TestImportDocs_ExportRoundTrip(t *testing.T) {
 func TestImportDocs_SkipsStoredDocs(t *testing.T) {
 	// No t.Parallel: StartDefraInstanceWithTestConfig writes the shared DefaultConfig.
 	ctx := context.Background()
-	src := newDevLinkedNode(t)
+	src := newLinkedNode(t)
 	for _, hash := range []string{"0x1", "0x2"} {
 		require.Empty(t, src.ExecRequest(ctx, fmt.Sprintf(`mutation { add_Tx(input: {hash: %q}) { _docID } }`, hash)).GQL.Errors)
 	}
@@ -135,8 +128,7 @@ func TestImportDocs_SkipsStoredDocs(t *testing.T) {
 		m := fmt.Sprintf(`mutation { add_Entry(input: {address: "0xa", tx: %q}) { _docID } }`, tx["_docID"])
 		require.Empty(t, src.ExecRequest(ctx, m).GQL.Errors)
 	}
-	export := filepath.Join(t.TempDir(), "export.json")
-	require.NoError(t, src.BasicExport(ctx, export))
+	export := writeExport(t, src)
 
 	dst := newLinkedNode(t)
 	// One parent is there already, the other isn't, and neither is any child.
@@ -156,11 +148,10 @@ func TestImportDocs_SkipsStoredDocs(t *testing.T) {
 func TestImportDocs_FailsOnDeletedDoc(t *testing.T) {
 	// No t.Parallel: StartDefraInstanceWithTestConfig writes the shared DefaultConfig.
 	ctx := context.Background()
-	src := newDevLinkedNode(t)
+	src := newLinkedNode(t)
 	addTx := `mutation { add_Tx(input: {hash: "0x1"}) { _docID } }`
 	require.Empty(t, src.ExecRequest(ctx, addTx).GQL.Errors)
-	export := filepath.Join(t.TempDir(), "export.json")
-	require.NoError(t, src.BasicExport(ctx, export))
+	export := writeExport(t, src)
 
 	dst := newLinkedNode(t)
 	require.Empty(t, dst.ExecRequest(ctx, addTx).GQL.Errors)
