@@ -3,6 +3,7 @@ package host
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -23,7 +24,7 @@ func bootstrapFromSnapshots(ctx context.Context, defraNode *node.Node, collectio
 	logger.Sugar.Infof("Bootstrapping from snapshots (indexer: %s, ranges: %d)",
 		snapCfg.IndexerURL, len(snapCfg.HistoricalRanges))
 
-	needed, client, err := resolveNeededSnapshots(ctx, defraNode, collections.Block.Name, snapCfg)
+	needed, client, err := resolveNeededSnapshots(ctx, defraNode, collections.AttestationRecord.Name, snapCfg)
 	if err != nil || len(needed) == 0 {
 		return
 	}
@@ -39,7 +40,7 @@ func bootstrapFromSnapshots(ctx context.Context, defraNode *node.Node, collectio
 }
 
 // resolveNeededSnapshots lists available snapshots and filters to those not yet imported.
-func resolveNeededSnapshots(ctx context.Context, defraNode *node.Node, blockCollection string, snapCfg hostConfig.SnapshotConfig) ([]snapshot.Info, *snapshot.Client, error) {
+func resolveNeededSnapshots(ctx context.Context, defraNode *node.Node, attestationCollection string, snapCfg hostConfig.SnapshotConfig) ([]snapshot.Info, *snapshot.Client, error) {
 	client := snapshot.NewClient(snapCfg.IndexerURL)
 
 	available, err := client.ListSnapshots()
@@ -52,12 +53,13 @@ func resolveNeededSnapshots(ctx context.Context, defraNode *node.Node, blockColl
 		return nil, nil, nil
 	}
 
-	existingMin, existingMax := getExistingBlockRange(ctx, defraNode, blockCollection)
-	if existingMax > 0 {
-		logger.Sugar.Infof("Existing blocks in DB: %d-%d", existingMin, existingMax)
+	// Importing a snapshot again is safe, so a failed lookup only costs time.
+	imported, err := importedSnapshots(ctx, defraNode, attestationCollection, available)
+	if err != nil {
+		logger.Sugar.Warnf("Failed to look up imported snapshots: %v", err)
 	}
 
-	needed := findCoveringSnapshots(available, snapCfg.HistoricalRanges, existingMin, existingMax)
+	needed := findCoveringSnapshots(available, snapCfg.HistoricalRanges, imported)
 	if len(needed) == 0 {
 		logger.Sugar.Info("No new snapshots needed (all ranges already covered or no signed snapshots)")
 		return nil, nil, nil
@@ -119,8 +121,8 @@ func rebuildIndexes(ctx context.Context, defraNode *node.Node, names []string) {
 }
 
 // findCoveringSnapshots returns signed snapshots overlapping the requested ranges,
-// skipping snapshots whose block range is already fully present in the DB.
-func findCoveringSnapshots(available []snapshot.Info, ranges []hostConfig.BlockRange, existingMin, existingMax int64) []snapshot.Info {
+// skipping the ones whose attestation ID is in imported.
+func findCoveringSnapshots(available []snapshot.Info, ranges []hostConfig.BlockRange, imported map[string]bool) []snapshot.Info {
 	var needed []snapshot.Info
 	seen := make(map[string]bool)
 
@@ -132,8 +134,7 @@ func findCoveringSnapshots(available []snapshot.Info, ranges []hostConfig.BlockR
 			if !snap.Signed {
 				continue // only import signed snapshots
 			}
-			// Skip if this snapshot's entire range is already in the DB.
-			if existingMax > 0 && snap.StartBlock >= existingMin && snap.EndBlock <= existingMax {
+			if imported[snapshotAttestationID(snap.StartBlock, snap.EndBlock)] {
 				continue
 			}
 			if !seen[snap.Filename] {
@@ -150,47 +151,44 @@ func findCoveringSnapshots(available []snapshot.Info, ranges []hostConfig.BlockR
 	return needed
 }
 
-// getExistingBlockRange queries the block collection for the min and max block numbers already
-// stored. Returns (0, 0) if no blocks exist or on error.
-func getExistingBlockRange(ctx context.Context, defraNode *node.Node, blockCollection string) (int64, int64) {
-	type blockResult struct {
-		Number int64 `json:"number"`
+// importedSnapshots returns the attestation IDs of the available snapshots that were imported to the
+// end. Their blocks alone don't show that: blocks go in first, so a crash leaves them without their
+// transactions and logs.
+func importedSnapshots(ctx context.Context, defraNode *node.Node, attestationCollection string, available []snapshot.Info) (map[string]bool, error) {
+	ids := make([]string, len(available))
+	for i, snap := range available {
+		ids[i] = snapshotAttestationID(snap.StartBlock, snap.EndBlock)
 	}
-	// The result is keyed by the name of the collection queried.
-	type queryResult map[string][]blockResult
-
-	// Get highest block.
-	maxQuery := fmt.Sprintf(`query { %s(order: {number: DESC}, limit: 1) { number } }`, blockCollection)
-	maxResult := defraNode.DB.ExecRequest(ctx, maxQuery)
-	if maxResult.GQL.Errors != nil {
-		return 0, 0
-	}
-	jsonBytes, err := json.Marshal(maxResult.GQL.Data)
+	list, err := json.Marshal(ids)
 	if err != nil {
-		return 0, 0
+		return nil, err
 	}
-	var maxQR queryResult
-	if err := json.Unmarshal(jsonBytes, &maxQR); err != nil || len(maxQR[blockCollection]) == 0 {
-		return 0, 0
+	result := defraNode.DB.ExecRequest(ctx, fmt.Sprintf(
+		`query { %s(filter: {attested_doc: {_in: %s}}) { attested_doc } }`, attestationCollection, list))
+	if err := errors.Join(result.GQL.Errors...); err != nil {
+		return nil, fmt.Errorf("query snapshot attestations: %w", err)
 	}
-	maxBlock := maxQR[blockCollection][0].Number
-
-	// Get lowest block.
-	minQuery := fmt.Sprintf(`query { %s(order: {number: ASC}, limit: 1) { number } }`, blockCollection)
-	minResult := defraNode.DB.ExecRequest(ctx, minQuery)
-	if minResult.GQL.Errors != nil {
-		return 0, maxBlock
-	}
-	jsonBytes, err = json.Marshal(minResult.GQL.Data)
+	raw, err := json.Marshal(result.GQL.Data)
 	if err != nil {
-		return 0, maxBlock
+		return nil, err
 	}
-	var minQR queryResult
-	if err := json.Unmarshal(jsonBytes, &minQR); err != nil || len(minQR[blockCollection]) == 0 {
-		return 0, maxBlock
+	var records map[string][]struct {
+		AttestedDoc string `json:"attested_doc"`
 	}
+	if err := json.Unmarshal(raw, &records); err != nil {
+		return nil, fmt.Errorf("read snapshot attestations: %w", err)
+	}
+	imported := make(map[string]bool, len(records[attestationCollection]))
+	for _, r := range records[attestationCollection] {
+		imported[r.AttestedDoc] = true
+	}
+	return imported, nil
+}
 
-	return minQR[blockCollection][0].Number, maxBlock
+// snapshotAttestationID is the attested_doc of a snapshot's attestation record, which is written once
+// the snapshot is imported.
+func snapshotAttestationID(startBlock, endBlock int64) string {
+	return fmt.Sprintf("snapshot:%d-%d", startBlock, endBlock)
 }
 
 // createSnapshotAttestation records an attestation for an imported snapshot.
@@ -202,7 +200,7 @@ func createSnapshotAttestation(ctx context.Context, defraNode *node.Node, collec
 	}
 
 	record := &constants.AttestationRecord{
-		AttestedDocID: fmt.Sprintf("snapshot:%d-%d", sig.StartBlock, sig.EndBlock),
+		AttestedDocID: snapshotAttestationID(sig.StartBlock, sig.EndBlock),
 		SourceDocIDs:  []string{sig.SignatureIdentity},
 		CIDs:          sig.BlockSigMerkleRoots,
 		DocType:       "Snapshot",

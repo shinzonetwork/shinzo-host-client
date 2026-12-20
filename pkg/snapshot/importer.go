@@ -148,8 +148,14 @@ func readSnapshotHeader(gr io.Reader) (*kvSnapshotHeader, error) {
 	return &header, nil
 }
 
-// verifyHeaderAgainstSig verifies the header's merkle root and block sig roots match the signature.
+// verifyHeaderAgainstSig verifies the header's block range, merkle root and block sig roots match the
+// signature. The signature covers the header but not sig's own range, which the host attests.
 func verifyHeaderAgainstSig(header *kvSnapshotHeader, sig *SignatureData) error {
+	if header.StartBlock != sig.StartBlock || header.EndBlock != sig.EndBlock {
+		return fmt.Errorf("signature says %d-%d, file header %d-%d: %w",
+			sig.StartBlock, sig.EndBlock, header.StartBlock, header.EndBlock, ErrBlockRangeMismatch)
+	}
+
 	roots := make([][]byte, 0, len(header.BlockSigMerkleRoots))
 	for _, rootHex := range header.BlockSigMerkleRoots {
 		rootBytes, err := hex.DecodeString(rootHex)
@@ -186,7 +192,7 @@ func verifyHeaderAgainstSig(header *kvSnapshotHeader, sig *SignatureData) error 
 // importKVs imports the snapshot payload in r into db and returns its size in bytes. A v2 payload is
 // document backup JSON, written to a temp file for ImportDocs, so all of r is read (and checked at
 // EOF) before any doc is created. A v1 payload holds Go Badger KVs, which the Rust node cannot read.
-func importKVs(ctx context.Context, db collectionGetter, r io.Reader, header *kvSnapshotHeader) (int64, error) {
+func importKVs(ctx context.Context, db importDB, r io.Reader, header *kvSnapshotHeader) (int64, error) {
 	switch header.Version {
 	case snapshotVersionDocs:
 	case snapshotVersionKVs:

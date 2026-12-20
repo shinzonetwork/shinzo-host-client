@@ -123,6 +123,54 @@ func TestImportDocs_ExportRoundTrip(t *testing.T) {
 	require.Equal(t, queryDocs(t, src, "Entry", "_docID", "_txID"), queryDocs(t, dst, "Entry", "_docID", "_txID"))
 }
 
+// An overlapping or interrupted import leaves some docs in, which a second import has to skip.
+func TestImportDocs_SkipsStoredDocs(t *testing.T) {
+	// No t.Parallel: StartDefraInstanceWithTestConfig writes the shared DefaultConfig.
+	ctx := context.Background()
+	src := newDevLinkedNode(t)
+	for _, hash := range []string{"0x1", "0x2"} {
+		require.Empty(t, src.ExecRequest(ctx, fmt.Sprintf(`mutation { add_Tx(input: {hash: %q}) { _docID } }`, hash)).GQL.Errors)
+	}
+	for _, tx := range queryDocs(t, src, "Tx", "_docID") {
+		m := fmt.Sprintf(`mutation { add_Entry(input: {address: "0xa", tx: %q}) { _docID } }`, tx["_docID"])
+		require.Empty(t, src.ExecRequest(ctx, m).GQL.Errors)
+	}
+	export := filepath.Join(t.TempDir(), "export.json")
+	require.NoError(t, src.BasicExport(ctx, export))
+
+	dst := newLinkedNode(t)
+	// One parent is there already, the other isn't, and neither is any child.
+	require.Empty(t, dst.ExecRequest(ctx, `mutation { add_Tx(input: {hash: "0x1"}) { _docID } }`).GQL.Errors)
+	n, err := ImportDocs(ctx, dst, export)
+	require.NoError(t, err)
+	require.Equal(t, 3, n)
+	require.Equal(t, queryDocs(t, src, "Tx", "_docID", "hash"), queryDocs(t, dst, "Tx", "_docID", "hash"))
+	require.Equal(t, queryDocs(t, src, "Entry", "_docID", "_txID"), queryDocs(t, dst, "Entry", "_docID", "_txID"))
+
+	n, err = ImportDocs(ctx, dst, export)
+	require.NoError(t, err)
+	require.Zero(t, n)
+}
+
+// A deleted doc can't be added again, so the import has to fail, not pass as complete.
+func TestImportDocs_FailsOnDeletedDoc(t *testing.T) {
+	// No t.Parallel: StartDefraInstanceWithTestConfig writes the shared DefaultConfig.
+	ctx := context.Background()
+	src := newDevLinkedNode(t)
+	addTx := `mutation { add_Tx(input: {hash: "0x1"}) { _docID } }`
+	require.Empty(t, src.ExecRequest(ctx, addTx).GQL.Errors)
+	export := filepath.Join(t.TempDir(), "export.json")
+	require.NoError(t, src.BasicExport(ctx, export))
+
+	dst := newLinkedNode(t)
+	require.Empty(t, dst.ExecRequest(ctx, addTx).GQL.Errors)
+	require.Empty(t, dst.ExecRequest(ctx, `mutation { delete_Tx(filter: {hash: {_eq: "0x1"}}) { _docID } }`).GQL.Errors)
+
+	_, err := ImportDocs(ctx, dst, export)
+	require.ErrorContains(t, err, "add 1 Tx docs")
+	require.Empty(t, queryDocs(t, dst, "Tx", "_docID"))
+}
+
 func TestImportDocs_RemapsFileIDs(t *testing.T) {
 	// No t.Parallel: StartDefraInstanceWithTestConfig writes the shared DefaultConfig.
 	ctx := context.Background()

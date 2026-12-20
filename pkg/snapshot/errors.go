@@ -7,6 +7,7 @@ var ( //nolint:revive
 	ErrDownloadSnapshotStatus     = errors.New("download snapshot non-OK status")                                    //nolint:revive
 	ErrInvalidSnapshotMagic       = errors.New("invalid snapshot magic")                                             //nolint:revive
 	ErrNoBlockSignatures          = errors.New("no block signatures found in KV snapshot header")                    //nolint:revive
+	ErrBlockRangeMismatch         = errors.New("block range mismatch")                                               //nolint:revive
 	ErrMerkleRootMismatch         = errors.New("merkle root mismatch")                                               //nolint:revive
 	ErrBlockSigCountMismatch      = errors.New("block sig root count mismatch")                                      //nolint:revive
 	ErrBlockSigRootMismatch       = errors.New("block sig root mismatch")                                            //nolint:revive

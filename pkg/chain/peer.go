@@ -16,7 +16,8 @@ const peerIDLen = 64
 // ParsePeer validates a pinc peer string, `<hexid>@<ip[:port]>`, for a bootstrap peer or a
 // generator's peer, and returns it normalized to `<hexid>@<ip:port>`. The id must be 64
 // lower-case hex digits; the address an IPv4 or IPv6 address with or without a port. A libp2p
-// multiaddr with /p2p/<id> from a pre-pinc config is converted.
+// multiaddr with /p2p/<id> from a pre-pinc config is converted, and may name a host instead of an IP
+// address, which ResolvePeer looks up.
 func ParsePeer(addr string) (string, error) {
 	if IsLegacyPeer(addr) {
 		return fromLegacyPeer(addr)
@@ -43,4 +44,18 @@ func ParsePeer(addr string) (string, error) {
 		return "", fmt.Errorf("IP address %s: %w", host, ErrInvalidIPAddress)
 	}
 	return id + "@" + net.JoinHostPort(host, port), nil
+}
+
+// ResolvePeer returns a peer from ParsePeer with its host name, if it has one, replaced by an IP
+// address, since pinc dials only IP addresses. It takes an IPv4 address over an IPv6 one.
+func ResolvePeer(peer string) (string, error) {
+	id, hostPort, ok := strings.Cut(peer, "@")
+	if !ok {
+		return "", ErrMissingPeerID
+	}
+	addr, err := net.ResolveUDPAddr("udp", hostPort)
+	if err != nil {
+		return "", fmt.Errorf("resolve %s: %w", hostPort, err)
+	}
+	return id + "@" + addr.String(), nil
 }

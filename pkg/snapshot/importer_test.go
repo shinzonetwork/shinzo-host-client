@@ -381,6 +381,7 @@ func TestImportWithVerification_SignatureVerificationFail(t *testing.T) {
 	})
 	sig := buildValidSigForBlockRoots(t, headerRoots, nil)
 	sig.SignatureValue = "abcd"
+	sig.EndBlock = 10
 	defraNode, err := defradb.StartDefraInstanceWithTestConfig(t, defradb.DefaultConfig, &defradb.MockSchemaApplierThatSucceeds{})
 	require.NoError(t, err)
 	_, err = ImportWithVerification(ctx, defraNode, path, sig)
@@ -575,6 +576,7 @@ func TestImportWithVerification_InvalidBlockSigRootHex(t *testing.T) {
 		SignatureValue:    sigHex,
 		SignatureType:     sigTypeEd25519,
 		SignatureIdentity: pubKeyStr,
+		EndBlock:          10,
 	}
 
 	path := buildTestSnapshot(t, kvSnapshotHeader{
@@ -606,6 +608,7 @@ func TestImportWithVerification_MerkleRootMismatch(t *testing.T) {
 		SignatureValue:    sigHex,
 		SignatureType:     sigTypeEd25519,
 		SignatureIdentity: pubKeyStr,
+		EndBlock:          10,
 	}
 
 	path := buildTestSnapshot(t, kvSnapshotHeader{
@@ -630,6 +633,7 @@ func TestImportWithVerification_BlockSigRootCountMismatch(t *testing.T) {
 
 	// Build a valid signature that matches the computed merkle root from the header roots.
 	sig := buildValidSigForBlockRoots(t, headerRoots, nil)
+	sig.StartBlock, sig.EndBlock = 0, 10
 
 	// Set the signature's block sig roots to a different count.
 	sig.BlockSigMerkleRoots = []string{blockRoot1} // only 1 instead of 2
@@ -647,6 +651,30 @@ func TestImportWithVerification_BlockSigRootCountMismatch(t *testing.T) {
 	require.Contains(t, err.Error(), "block sig root count mismatch")
 }
 
+// The signature covers the header's range, not the one /snapshots reports next to it.
+func TestVerifyHeaderAgainstSig_BlockRange(t *testing.T) {
+	t.Parallel()
+	roots := []string{hex.EncodeToString([]byte("block-root"))}
+	header := &kvSnapshotHeader{StartBlock: 5, EndBlock: 20, BlockSigMerkleRoots: roots}
+	tests := []struct {
+		name       string
+		start, end int64
+		wantErr    error
+	}{
+		{name: "same range", start: 5, end: 20},
+		{name: "other start", start: 1, end: 20, wantErr: ErrBlockRangeMismatch},
+		{name: "other end", start: 5, end: 2000, wantErr: ErrBlockRangeMismatch},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			sig := buildValidSigForBlockRoots(t, roots, nil)
+			sig.StartBlock, sig.EndBlock = tt.start, tt.end
+			require.ErrorIs(t, verifyHeaderAgainstSig(header, sig), tt.wantErr)
+		})
+	}
+}
+
 func TestImportWithVerification_BlockSigRootContentMismatch(t *testing.T) {
 	ctx := context.Background()
 
@@ -655,6 +683,7 @@ func TestImportWithVerification_BlockSigRootContentMismatch(t *testing.T) {
 	headerRoots := []string{blockRoot1, blockRoot2}
 
 	sig := buildValidSigForBlockRoots(t, headerRoots, nil)
+	sig.StartBlock, sig.EndBlock = 0, 10
 
 	// Set the signature's block sig roots with same count but different content at index 1.
 	sig.BlockSigMerkleRoots = []string{blockRoot1, hex.EncodeToString([]byte("different-root"))}
@@ -688,6 +717,7 @@ func TestImportWithVerification_HappyPath(t *testing.T) {
 	})
 
 	sig := buildValidSigForBlockRoots(t, headerRoots, fileContentHash(t, path))
+	sig.StartBlock, sig.EndBlock = 0, 10
 
 	defraNode, err := defradb.StartDefraInstanceWithTestConfig(t, defradb.DefaultConfig, &defradb.MockSchemaApplierThatSucceeds{})
 	require.NoError(t, err)
@@ -716,6 +746,7 @@ func TestImportWithVerification_HappyPathWithMatchingSigBlockRoots(t *testing.T)
 	})
 
 	sig := buildValidSigForBlockRoots(t, headerRoots, fileContentHash(t, path))
+	sig.StartBlock, sig.EndBlock = 5, 20
 	sig.BlockSigMerkleRoots = headerRoots
 
 	defraNode, err := defradb.StartDefraInstanceWithTestConfig(t, defradb.DefaultConfig, &defradb.MockSchemaApplierThatSucceeds{})
@@ -871,6 +902,7 @@ func TestImportWithVerification_ContentHash(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			sig := buildValidSigForBlockRoots(t, headerRoots, tt.contentHash)
+			sig.StartBlock, sig.EndBlock = 0, 10
 			defraNode, err := defradb.StartDefraInstanceWithTestConfig(t, defradb.DefaultConfig, &defradb.MockSchemaApplierThatSucceeds{})
 			require.NoError(t, err)
 			_, err = ImportWithVerification(context.Background(), defraNode, path, sig)

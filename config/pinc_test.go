@@ -42,3 +42,32 @@ func TestLoadConfig_PincHubs(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{"hub1", "hub2"}, cfg.DefraDB.P2P.PincHubs)
 }
+
+// The shipped config's generator peers are libp2p multiaddrs with host names.
+func TestLoadConfig_ShippedConfig(t *testing.T) {
+	t.Setenv("DEFRADB_P2P_PINC_HUBS", "hub1")
+	_, err := LoadConfig("config.yaml")
+	require.NoError(t, err)
+}
+
+func TestLoadConfig_PruneHistory(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		desc    string
+		pruner  string
+		wantErr error
+	}{
+		{desc: "history deleted", pruner: "{enabled: true, prune_history: true}"},
+		{desc: "history kept", pruner: "{enabled: true, prune_history: false}", wantErr: ErrHistoryNotKept},
+		{desc: "pruner off", pruner: "{enabled: false, prune_history: false}"},
+	}
+	for _, c := range cases {
+		t.Run(c.desc, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			require.NoError(t, os.WriteFile(path, []byte("pruner: "+c.pruner+"\n"), 0o600))
+			_, err := LoadConfig(path)
+			require.ErrorIs(t, err, c.wantErr)
+		})
+	}
+}

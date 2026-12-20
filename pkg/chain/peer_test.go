@@ -37,7 +37,10 @@ func TestParsePeer(t *testing.T) {
 		{desc: "libp2p IPv6 multiaddr", addr: "/ip6/::1/tcp/4001/p2p/" + legacyID, want: legacyHex + "@[::1]:4001"},
 		{desc: "libp2p multiaddr without tcp", addr: "/ip4/10.0.0.1/p2p/" + legacyID, want: legacyHex + "@10.0.0.1:9171"},
 		{desc: "libp2p multiaddr without id", addr: "/ip4/35.239.160.177/tcp/9171", wantErr: ErrLegacyPeerNoID},
-		{desc: "libp2p multiaddr with dns", addr: "/dns4/gen.example.com/tcp/9171/p2p/" + legacyID, wantErr: ErrInvalidIPAddress},
+		{desc: "libp2p dns4 multiaddr", addr: "/dns4/gen.example.com/tcp/9174/p2p/" + legacyID, want: legacyHex + "@gen.example.com:9174"},
+		{desc: "libp2p dns6 multiaddr", addr: "/dns6/gen.example.com/p2p/" + legacyID, want: legacyHex + "@gen.example.com:9171"},
+		{desc: "libp2p dns multiaddr", addr: "/dns/gen.example.com/tcp/9171/p2p/" + legacyID, want: legacyHex + "@gen.example.com:9171"},
+		{desc: "libp2p multiaddr without a host", addr: "/tcp/9171/p2p/" + legacyID, wantErr: ErrInvalidIPAddress},
 		{desc: "libp2p secp256k1 id", addr: "/ip4/10.0.0.1/tcp/9171/p2p/16Uiu2HAmLhLvBoYaoZfaMUKuibM6ac163GwKY74c5kiSLg5KvLpY", wantErr: ErrInvalidPeerID},
 		{desc: "host name", addr: id + "@gen.example.com:9171", wantErr: ErrInvalidIPAddress},
 	}

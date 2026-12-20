@@ -53,5 +53,5 @@ To include the Playground UI in the image, pass `--build-arg TAGS=hostplayground
 | --- | --- |
 | `9181` | DefraDB GraphQL + REST API |
 | `9182` | GraphQL Playground UI (if enabled) |
-| `9171` | libp2p P2P networking |
+| `9171/udp` | P2P networking |
 | `8080` | Health and metrics server |

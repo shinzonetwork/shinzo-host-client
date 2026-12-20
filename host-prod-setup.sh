@@ -126,7 +126,7 @@ pruner:
   enabled: true             # Set to true to enable automatic pruning
   max_blocks: 1000         # Newest block heights kept; documents at older heights are deleted
   interval_seconds: 30      # How often to check and prune
-  prune_history: true       # true: each prune also deletes the removed docs' block history (walks their DAG, slower per prune); false keeps it, so the blockstore only grows.
+  prune_history: true       # Must be true: each prune also deletes the removed docs' block history, and the node cannot keep it.
   max_docs_per_cycle: 50000 # Documents removed per cycle. Must exceed the arrival rate over one interval.
 # chains lists the chains this host serves, one or more. Without it the host serves Ethereum
 # mainnet with the built-in schema. A chain's schema comes from its generators, tried in order. A
@@ -193,7 +193,7 @@ services:
     ports:
       - "9181:9181"  # DefraDB API (internal network access)
       - "9182:9182"  # GraphQL Playground
-      - "9171:9171"  # P2P networking (still needs external access)
+      - "9171:9171/udp"  # P2P networking (still needs external access)
       - "8080:8080" # Health + status routes
     volumes:
       - /srv/data/defradb:/app/.defra
@@ -202,6 +202,7 @@ services:
       - ./config.yaml:/app/config.yaml:ro
     environment:
       - DEFRA_URL=0.0.0.0:9181
+      - DEFRADB_P2P_PINC_HUBS=${DEFRADB_P2P_PINC_HUBS:-} # <hexid>@<ip:port>, comma separated. Empty keeps the config's pinc_hubs.
       - GOMEMLIMIT=14GiB
       - LOG_LEVEL=info
       - LOG_SOURCE=false

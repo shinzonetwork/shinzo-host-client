@@ -54,6 +54,10 @@ var ErrSnapshotTokensMode = errors.New("host.snapshot is not supported on a toke
 // ErrEventFilterTokensMode is returned when the event filter is enabled on a tokens-mode chain.
 var ErrEventFilterTokensMode = errors.New("shinzo.event_filter is not supported on a tokens-mode chain")
 
+// ErrHistoryNotKept is returned when pruning is on with prune_history false, which would delete the
+// history the setting asks to keep.
+var ErrHistoryNotKept = errors.New("pruner.prune_history must be true: the node always deletes a pruned document's block history")
+
 // DefraDBP2PConfig represents P2P configuration for DefraDB.
 type DefraDBP2PConfig struct {
 	Enabled                bool     `yaml:"enabled"`
@@ -299,6 +303,10 @@ func LoadConfig(path string) (*Config, error) {
 
 	if err := checkPincHubs(cfg.DefraDB.P2P); err != nil {
 		return nil, err
+	}
+
+	if cfg.Pruner.Enabled && !cfg.Pruner.PruneHistory {
+		return nil, ErrHistoryNotKept
 	}
 
 	return &cfg, nil
