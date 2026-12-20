@@ -1772,7 +1772,7 @@ func TestHost_Close_Full(t *testing.T) {
 func TestStartHosting_ServesEnabledChains(t *testing.T) {
 	const (
 		other     = "Testchain__Devnet"
-		otherPeer = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd@10.0.0.2:9171"
+		otherPeer = "04.cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd@10.0.0.2:9171"
 	)
 	listener, err := net.Listen("tcp", testLoopbackAddr)
 	require.NoError(t, err)
@@ -1878,7 +1878,7 @@ func TestStartHosting_RefusesDriftedStore(t *testing.T) {
 func TestStartHosting_LeavesOutUnansweredChain(t *testing.T) {
 	const (
 		other     = "Testchain__Devnet"
-		otherPeer = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd@10.0.0.2:9171"
+		otherPeer = "04.cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd@10.0.0.2:9171"
 	)
 	listener, err := net.Listen("tcp", testLoopbackAddr)
 	require.NoError(t, err)

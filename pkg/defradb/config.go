@@ -33,7 +33,7 @@ type DefraP2PConfig struct {
 	ResourceMemoryMiB       int `yaml:"resource_memory_mib"`
 	ResourceFileDescriptors int `yaml:"resource_file_descriptors"`
 	MaxStreamsPerPeer       int `yaml:"max_streams_per_peer"`
-	// PincHubs are pinc relay hubs, each `<hexid>@<ip:port>`.
+	// PincHubs are pinc relay hubs, each `04.<hex>@<ip:port>`.
 	PincHubs []string `yaml:"pinc_hubs"`
 }
 

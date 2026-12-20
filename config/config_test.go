@@ -411,10 +411,10 @@ func TestLoadConfig_Chains(t *testing.T) {
 		{desc: "no chains key", yaml: "pruner:\n  max_blocks: 1000\n", want: ethereum},
 		{
 			desc: "Ethereum with generators",
-			yaml: "chains:\n  - prefix: Ethereum__Mainnet\n    generators:\n      - url: http://10.0.0.5:8080\n        peer: abababababababababababababababababababababababababababababababab@10.0.0.5:9171\n      - url: http://10.0.0.6:8080\n",
+			yaml: "chains:\n  - prefix: Ethereum__Mainnet\n    generators:\n      - url: http://10.0.0.5:8080\n        peer: 04.abababababababababababababababababababababababababababababababab@10.0.0.5:9171\n      - url: http://10.0.0.6:8080\n",
 			want: []chain.Config{{
 				Prefix:     chain.EthereumMainnet,
-				Generators: []chain.Generator{{URL: "http://10.0.0.5:8080", Peer: "abababababababababababababababababababababababababababababababab@10.0.0.5:9171"}, {URL: "http://10.0.0.6:8080"}},
+				Generators: []chain.Generator{{URL: "http://10.0.0.5:8080", Peer: "04.abababababababababababababababababababababababababababababababab@10.0.0.5:9171"}, {URL: "http://10.0.0.6:8080"}},
 			}},
 		},
 		{

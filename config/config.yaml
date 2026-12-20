@@ -4,7 +4,7 @@ defradb:
   p2p:
     enabled: true
     listen_addr: "/ip4/0.0.0.0/tcp/9171"
-    pinc_hubs: []                   # Required while enabled, up to 4 `<hexid>@<ip:port>`. Or set DEFRADB_P2P_PINC_HUBS (comma-separated)
+    pinc_hubs: []                   # Required while enabled, up to 4 `04.<hex>@<ip:port>`. Or set DEFRADB_P2P_PINC_HUBS (comma-separated)
     max_retries: 5                 # Number of connection attempts before marking peer as failed
     retry_base_delay_ms: 1000       # Base delay for exponential backoff (1s, 2s, 4s, 8s, 16s)
     reconnect_interval_ms: 60000    # Check for disconnected peers every 60 seconds
@@ -38,18 +38,19 @@ defradb:
     # Badger value log configuration
     value_log_file_size_mb: 128     # Size of each vlog file (smaller = faster GC)
 # The chain this host serves. Its schema comes from its generators, tried in order, and the host
-# dials each generator's peer.
+# dials each generator's peer. Fill in each peer with the id its generator reports once it runs on
+# defradb.rs. The host receives no blocks from a generator without it.
 chains:
   - prefix: Ethereum__Mainnet
     generators:
       - url: https://generator01.infra.shinzo.network:8445
-        peer: /dns4/generator01.infra.shinzo.network/tcp/9174/p2p/12D3KooWJETBXv7t15hXHM6Y5V58wPnm5y7iY41LU2PbCY9xDNBt
+        # peer: 04.<hex>@generator01.infra.shinzo.network:9174
       - url: https://generator02.infra.shinzo.network:8445
-        peer: /dns4/generator02.infra.shinzo.network/tcp/9175/p2p/12D3KooWGw272Ddu6NZXzSqAdwwwMWmwiJPNMarXeNXkHz5SgWEK
+        # peer: 04.<hex>@generator02.infra.shinzo.network:9175
       - url: https://generator03.infra.shinzo.network:8445
-        peer: /dns4/generator03.infra.shinzo.network/tcp/9176/p2p/12D3KooWApLHuCqjGhRaRiYcQw7E4cMQKpQjsS11rT795fjkiCDV
+        # peer: 04.<hex>@generator03.infra.shinzo.network:9176
       - url: https://generator04.infra.shinzo.network:8445
-        peer: /dns4/generator04.infra.shinzo.network/tcp/9177/p2p/12D3KooWP7Dy4QevtXX64po3L1MG1Je5m5Dmj81CArTfs76TuPxj
+        # peer: 04.<hex>@generator04.infra.shinzo.network:9177
 shinzo:
   minimum_attestations: 1
   start_height: 0 # Indexer auto-detects from chain tip
@@ -147,7 +148,7 @@ pruner:
 #     start: { block: <height>, hash: <0x block hash> }  # The first block verified; its hash in lower-case hex, on Tron 0x and the block ID
 #     generators:
 #       - url: http://35.254.135.221:8080
-#         peer: /ip4/35.254.135.221/tcp/9171/p2p/12D3KooWDUdHSCXBM5Wb7te6ZdWMgqddw7tJ7npWSzXK5tQgBsbT
+#         peer: 04.<hex>@35.254.135.221:9171
 schema:
   indexer_schema_endpoint: /api/v1/schema
   http_client_timeout_secs: 30

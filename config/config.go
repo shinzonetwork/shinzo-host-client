@@ -74,7 +74,7 @@ type DefraDBP2PConfig struct {
 	ResourceMemoryMiB       int      `yaml:"resource_memory_mib"`       // Memory budget for the resource manager, in MiB
 	ResourceFileDescriptors int      `yaml:"resource_file_descriptors"` // File descriptor budget for the resource manager
 	MaxStreamsPerPeer       int      `yaml:"max_streams_per_peer"`      // Concurrent streams a single peer may open in each direction
-	PincHubs                []string `yaml:"pinc_hubs"`                 // pinc relay hubs, each `<hexid>@<ip:port>`
+	PincHubs                []string `yaml:"pinc_hubs"`                 // pinc relay hubs, each `04.<hex>@<ip:port>`
 }
 
 // DefraDBStoreConfig represents store configuration for DefraDB.

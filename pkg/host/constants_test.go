@@ -47,7 +47,7 @@ const (
 	testLoopbackAddr = "127.0.0.1:0"
 
 	// pinc peer string used by peer_discovery_test.go.
-	testPeerMultiaddr = "abababababababababababababababababababababababababababababababab@10.0.0.1:9171"
+	testPeerMultiaddr = "04.abababababababababababababababababababababababababababababababab@10.0.0.1:9171"
 
 	// Compact CID fixtures used in attestation batch tests.
 	testCID1 = "cid1"
