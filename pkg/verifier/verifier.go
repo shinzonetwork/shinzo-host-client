@@ -44,6 +44,14 @@ const (
 	// generator's documents endpoint lists in one request.
 	repairHeights = 1000
 
+	// scanHeights is the most attested heights the verifier checks in one try on Solana. It bounds a
+	// try's work while one listed signer is far ahead of the others. It must exceed the longest run of
+	// skipped slots, since attestations another node writes at every slot of a longer run hold the
+	// chain: in 375,000 mainnet slots between 484,563,823 and 485,013,822 the longest run was 4. On a
+	// test node a try over 32 heights, each with a header and one valid attestation, took 17 to 19 ms,
+	// and over 64 heights 32 to 34 ms.
+	scanHeights = 32
+
 	// syncTimeout bounds one document sync, so a peer that never answers cannot hold up the
 	// verifier.
 	syncTimeout = 30 * time.Second
@@ -130,6 +138,9 @@ type Verifier struct {
 	// startHeight and startHash are start.block and start.hash.
 	startHeight uint64
 	startHash   string
+	// skipsSlots is set on Solana, where a slot can be skipped and hold no block, so the block after a
+	// verified one can be at any height above it.
+	skipsSlots  bool
 	hooks       Hooks
 	repairAfter time.Duration
 	stallAfter  time.Duration
@@ -138,13 +149,18 @@ type Verifier struct {
 	failingSince time.Time
 	held         bool
 	holdReason   string
-	// reported holds the unlisted signers already passed to the Unlisted hook at reportedHeight,
-	// so a height checked many times reports each of them once.
-	reportedHeight uint64
-	reported       map[string]bool
+	// reported holds the heights and unlisted signers already passed to the Unlisted hook since the
+	// last verified block, so a height checked many times reports each of its signers once.
+	reported map[unlisted]bool
 	// write records an accepted block. It is v.record except in one test, which makes a single
 	// write fail; no store failure a test can cause fails once and then clears.
 	write func(ctx context.Context, b rule.Block, signers []string) error
+}
+
+// unlisted is a height and a signer the chain does not list that attested there.
+type unlisted struct {
+	height uint64
+	signer string
 }
 
 // New returns a verifier for the tokens-mode chain c, whose collections are collections, that calls
@@ -167,10 +183,11 @@ func New(n *node.Node, c chain.Config, collections chain.Collections, hooks Hook
 		required:    config.Required,
 		startHeight: uint64(c.Start.Block), //nolint:gosec // chain.Validate refuses a negative start.block
 		startHash:   c.Start.Hash,
+		skipsSlots:  strings.HasPrefix(c.CAIP2, "solana:"),
 		hooks:       hooks,
 		repairAfter: repairAfter,
 		stallAfter:  stallAfter,
-		reported:    make(map[string]bool),
+		reported:    make(map[unlisted]bool),
 	}
 	v.write = v.record
 	return v, nil
@@ -210,9 +227,9 @@ func (v *Verifier) Run(ctx context.Context) {
 			if v.hooks.Verified != nil {
 				v.hooks.Verified(block.Number)
 			}
-			parent = &block
-			height++
+			parent, height = &block, block.Number+1
 			v.unverified(height)
+			clear(v.reported)
 			repairWait, waitingSince, notStored = v.repairAfter, time.Now(), false
 			continue
 		}
@@ -302,19 +319,99 @@ func (v *Verifier) lastVerified(ctx context.Context) (rule.Block, bool, error) {
 	}
 }
 
-// verify returns the block at height and its agreeing signers when the rule accepts it from the
-// documents held there, with parent as the previous verified block. With no parent, height is
-// start.block, and the block must also have start.hash. Otherwise it returns why not, wrapping
-// errAwaitingDocuments when the rule may accept the block once more documents arrive.
+// verify returns the block after parent and its agreeing signers when the rule accepts it, with
+// parent as the previous verified block. height is the height after parent's, and the block is
+// checked there, except on Solana, where the attested heights from height up are checked as
+// verifyAttested describes. With no parent, height is start.block, and the block there must also
+// have start.hash. Otherwise it returns why not, wrapping errAwaitingDocuments when the rule may
+// accept the block once more documents arrive.
 func (v *Verifier) verify(ctx context.Context, height uint64, parent *rule.Block) (rule.Block, []string, error) {
+	if !v.skipsSlots || parent == nil {
+		verdict, err := v.verdict(ctx, height, parent)
+		if err != nil {
+			return rule.Block{}, nil, err
+		}
+		return v.accept(verdict, parent)
+	}
+	return v.verifyAttested(ctx, height, parent)
+}
+
+// verifyAttested returns the block after parent on Solana, where a slot can be skipped. It checks the
+// attested heights from height up in order, at most scanHeights of them, and passes over each one
+// where no group of listed signers agrees, so an attestation another node writes at a skipped slot,
+// or a listed signer's block that the others did not sign, does not hold the chain. Passing over a
+// height cannot verify a block that skips a held one, since the rule accepts a block only when its
+// parent is parent. It stops at the first height where a group agrees, so a block that listed
+// signers agree on is never passed over. When it accepts no block, it returns why not at the lowest
+// height a listed signer signed, which is where the chain waits.
+func (v *Verifier) verifyAttested(ctx context.Context, height uint64, parent *rule.Block) (rule.Block, []string, error) {
+	var why error
+	from := height
+	for range scanHeights {
+		next, found, err := v.nextAttested(ctx, from)
+		if err != nil {
+			return rule.Block{}, nil, err
+		}
+		if !found {
+			break
+		}
+		verdict, err := v.verdict(ctx, next, parent)
+		if err != nil {
+			return rule.Block{}, nil, err
+		}
+		block, signers, err := v.accept(verdict, parent)
+		if err == nil {
+			return block, signers, nil
+		}
+		if why == nil && signed(verdict.Results) {
+			why = err
+			if next != height {
+				why = fmt.Errorf("block %d: %w", next, err)
+			}
+		}
+		if verdict.Reason != rule.ReasonNoAgreement {
+			break
+		}
+		from = next + 1
+	}
+	if why == nil {
+		why = fmt.Errorf("%w: no listed signer signed an attested block checked from %d", errAwaitingDocuments, height)
+	}
+	return rule.Block{}, nil, why
+}
+
+// signed reports whether results hold an attestation from a listed signer that verifies and names
+// the height checked. The rule checks an attestation's signer, signature, statement and height before
+// anything else, so a result with any other reason, or none, passed those checks.
+func signed(results []rule.Result) bool {
+	return slices.ContainsFunc(results, func(r rule.Result) bool {
+		switch r.Reason {
+		case rule.ReasonUnlisted, rule.ReasonSignature, rule.ReasonStatement, rule.ReasonWrongBlock:
+			return false
+		default:
+			return true
+		}
+	})
+}
+
+// verdict returns the rule's verdict on the documents held at height, with parent as the previous
+// verified block, and reports the unlisted signers among them.
+func (v *Verifier) verdict(ctx context.Context, height uint64, parent *rule.Block) (rule.Verdict, error) {
 	docs, err := v.documents(ctx, height)
 	if err != nil {
-		return rule.Block{}, nil, err
+		return rule.Verdict{}, err
 	}
 	verdict := v.rule.Check(height, parent, docs)
 	v.reportUnlisted(height, verdict.Results)
+	return verdict, nil
+}
+
+// accept returns the block verdict accepts and its agreeing signers, with parent as the previous
+// verified block. With no parent, the block must also have start.hash. Otherwise it returns why not,
+// wrapping errAwaitingDocuments when the rule may accept the block once more documents arrive.
+func (v *Verifier) accept(verdict rule.Verdict, parent *rule.Block) (rule.Block, []string, error) {
 	if !verdict.Accepted {
-		if awaitsDocuments(verdict, v.required) {
+		if awaitsDocuments(verdict, parent, v.required) {
 			return rule.Block{}, nil, fmt.Errorf("%w: %s", errAwaitingDocuments, verdict.Reason)
 		}
 		return rule.Block{}, nil, fmt.Errorf("%w: %s", errNotAccepted, verdict.Reason)
@@ -328,8 +425,13 @@ func (v *Verifier) verify(ctx context.Context, height uint64, parent *rule.Block
 
 // awaitsDocuments reports whether the rule may accept a height it did not accept once more
 // documents arrive: each listed signer's attestation waits for a document or is in a group below k,
-// and those groups name one block and hold fewer than required signers between them.
-func awaitsDocuments(verdict rule.Verdict, required int) bool {
+// and those groups name one block and hold fewer than required signers between them. It also
+// reports true when the agreed block's parent is above parent, the previous verified block, as on
+// Solana when the host lacks a block between them.
+func awaitsDocuments(verdict rule.Verdict, parent *rule.Block, required int) bool {
+	if verdict.Reason == rule.ReasonParent {
+		return parent != nil && verdict.Block.ParentNumber > parent.Number
+	}
 	if verdict.Reason != rule.ReasonNoAgreement {
 		return false
 	}
@@ -355,15 +457,12 @@ func awaitsDocuments(verdict rule.Verdict, required int) bool {
 // reportUnlisted passes each attestation from a signer the chain does not list to the Unlisted
 // hook, once per height and signer.
 func (v *Verifier) reportUnlisted(height uint64, results []rule.Result) {
-	if height != v.reportedHeight {
-		v.reportedHeight = height
-		clear(v.reported)
-	}
 	for _, r := range results {
-		if r.Reason != rule.ReasonUnlisted || v.reported[r.Signer] {
+		key := unlisted{height: height, signer: r.Signer}
+		if r.Reason != rule.ReasonUnlisted || v.reported[key] {
 			continue
 		}
-		v.reported[r.Signer] = true
+		v.reported[key] = true
 		if v.hooks.Unlisted != nil {
 			v.hooks.Unlisted()
 		}
@@ -421,7 +520,8 @@ func droppedReason(reason string) string {
 
 // documents returns the Header, Evidence, StateCapture and BlockAttestation documents held at
 // height in the form the rule takes. A document whose Blob field does not decode is left out, as if
-// the host did not hold it.
+// the host did not hold it. An Evidence proof may be empty, as on Solana, whose records come with
+// none; the rule decides whether a chain's records need one.
 func (v *Verifier) documents(ctx context.Context, height uint64) (rule.Documents, error) {
 	c := v.collections
 	rows, err := v.query(ctx, fmt.Sprintf(`query { `+
@@ -445,8 +545,8 @@ func (v *Verifier) documents(ctx context.Context, height uint64) (rule.Documents
 	}
 	for _, r := range rows["evidence"] {
 		records, okRecords := decodeBlob(r.Records)
-		proof, okProof := decodeBlob(r.Proof)
-		if okRecords && okProof {
+		proof, err := hex.DecodeString(r.Proof)
+		if okRecords && err == nil {
 			docs.Evidence = append(docs.Evidence, rule.Evidence{BlockHash: r.BlockHash, Asset: r.Asset, Records: records, Proof: proof})
 		}
 	}
@@ -508,7 +608,7 @@ func (v *Verifier) record(ctx context.Context, b rule.Block, signers []string) e
 		return fmt.Errorf("get %s: %w", vb.Name, err)
 	}
 	doc, err := client.NewDocFromMap(ctx, map[string]any{
-		vb.HeightField: int64(b.Number), //nolint:gosec // b.Number counts up by one from the int64 start.block
+		vb.HeightField: int64(b.Number), //nolint:gosec // b.Number is a block height from the int64 start.block up
 		"blockHash":    b.Hash,
 		"signers":      listField(signers),
 		"assets":       listField(v.assets),
@@ -542,6 +642,21 @@ func (v *Verifier) heldAbove(ctx context.Context, height uint64) bool {
 		return false
 	}
 	return len(rows["headers"]) > 0
+}
+
+// nextAttested returns the lowest height from height up that holds a BlockAttestation document, and
+// false when none does.
+func (v *Verifier) nextAttested(ctx context.Context, height uint64) (uint64, bool, error) {
+	a := v.collections.BlockAttestation
+	rows, err := v.query(ctx, fmt.Sprintf(`query { attested: %s(filter: {%s: {_geq: %d}}, order: {%s: ASC}, limit: 1) { height: %s } }`,
+		a.Name, a.HeightField, height, a.HeightField, a.HeightField))
+	if err != nil {
+		return 0, false, err
+	}
+	if len(rows["attested"]) == 0 {
+		return 0, false, nil
+	}
+	return rows["attested"][0].Height, true, nil
 }
 
 // repairWaitAfter returns the wait before the next repair of a height, given the wait before the

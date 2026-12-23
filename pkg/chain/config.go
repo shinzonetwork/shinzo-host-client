@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/cosmos/btcutil/base58"
+
 	"github.com/shinzonetwork/shinzo-evidence-codec/rule"
 )
 
@@ -15,7 +17,8 @@ import (
 // collections.
 var prefixPattern = regexp.MustCompile(`^[A-Z][A-Za-z0-9]*__[A-Z][A-Za-z0-9]*$`)
 
-// startHashPattern is a block hash in the form the verifier compares start.hash with.
+// startHashPattern is a block hash in the form the verifier compares start.hash with, on every
+// chain but Solana.
 var startHashPattern = regexp.MustCompile(`^0x[0-9a-f]{64}$`)
 
 // fullModeCAIP2Pattern is a full-mode chain's caip2: a family the host has full-mode tables for, and
@@ -60,15 +63,15 @@ type Config struct {
 // Asset is a token a tokens-mode chain tracks.
 type Asset struct {
 	// ID is the token in its family's form: the contract address as 40 lower-case hex digits, on
-	// Tron without the 41 it starts with.
+	// Tron without the 41 it starts with, and on Solana the mint address in base58.
 	ID string `yaml:"id"`
 	// SupplySlot is, on an evm chain, the storage slot of the token's total supply in 0x-prefixed
-	// hex. It is empty on Tron, which proves no storage.
+	// hex. It is empty on Tron and Solana, which prove no storage.
 	SupplySlot string `yaml:"supply_slot"`
 }
 
-// Start is the block a tokens-mode chain's verification starts at. Hash is 0x-prefixed on every
-// chain; on Tron it is the block ID.
+// Start is the block a tokens-mode chain's verification starts at. Hash is in the form the chain's
+// statements name blocks in: 0x-prefixed hex, which on Tron is the block ID, and base58 on Solana.
 type Start struct {
 	Block int64  `yaml:"block"`
 	Hash  string `yaml:"hash"`
@@ -141,7 +144,8 @@ func Validate(chains []Config) error {
 // validateMode checks the chain's mode, and that a full-mode chain sets none of the tokens-mode
 // keys, which would have no effect there, and that its caip2, if set, names a family the host has
 // full-mode tables for. In tokens mode it checks only what the evidence codec's rule.New does not:
-// that assets are set, start.hash is a lower-case 0x block hash and start.block is not negative.
+// that assets are set, start.hash is a block hash in its chain's form and start.block is not
+// negative.
 func validateMode(c Config) error {
 	switch c.Mode {
 	case "", ModeFull:
@@ -169,7 +173,11 @@ func validateMode(c Config) error {
 		if c.Start.Hash == "" {
 			return fmt.Errorf("start.hash: %w", ErrMissingTokenKey)
 		}
-		if !startHashPattern.MatchString(c.Start.Hash) {
+		validHash := startHashPattern.MatchString(c.Start.Hash)
+		if strings.HasPrefix(c.CAIP2, "solana:") {
+			validHash = len(base58.Decode(c.Start.Hash)) == 32 //nolint:mnd // a Solana block hash is 32 bytes
+		}
+		if !validHash {
 			return fmt.Errorf("start.hash %q: %w", c.Start.Hash, ErrInvalidStartHash)
 		}
 		if c.Start.Block < 0 {
