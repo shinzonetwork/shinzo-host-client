@@ -35,6 +35,20 @@ func CollectionConfigFor(c chain.Collections) CollectionConfig {
 			Dependents: []chain.Collection{c.Evidence, c.StateCapture, c.BlockAttestation, c.VerifiedBlock},
 		}
 	}
+	if c.Tron() {
+		return CollectionConfig{
+			Prefix: c.Prefix,
+			Block:  c.Block,
+			Dependents: []chain.Collection{
+				c.InternalTransfer,
+				c.Log,
+				c.Transaction,
+				c.BlockSignature,
+				c.AttestationRecord,
+				c.SnapshotSignature,
+			},
+		}
+	}
 	return CollectionConfig{
 		Prefix: c.Prefix,
 		Block:  c.Block,

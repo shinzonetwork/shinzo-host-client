@@ -15,4 +15,6 @@ var ( //nolint:revive
 	ErrInvalidStartBlock    = errors.New("start.block must not be negative")                                                               //nolint:revive
 	ErrInvalidStartHash     = errors.New("start.hash must be 0x followed by 64 lower-case hex digits")                                     //nolint:revive
 	ErrDuplicateCAIP2       = errors.New("caip2 must differ between chains")                                                               //nolint:revive
+	ErrInvalidFullModeCAIP2 = errors.New("a full-mode chain's caip2 must be eip155 or tron, a colon and the chain ID")                     //nolint:revive
+	ErrInvalidTronAddress   = errors.New("a base58 Tron address must hold 41, a 20-byte account and their checksum")                       //nolint:revive
 )
