@@ -1,0 +1,4 @@
+type Ethereum__Mainnet__InternalTransfer {
+    blockNumber: Int @index
+    transaction: Ethereum__Mainnet__Transaction @index
+}

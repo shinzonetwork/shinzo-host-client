@@ -2,6 +2,7 @@ package schema
 
 import (
 	"bytes"
+	_ "embed"
 	"fmt"
 	"strings"
 
@@ -15,8 +16,14 @@ import (
 // indexDirective is the DefraDB directive that declares an index.
 const indexDirective = "index"
 
+// internalTransferIndexes declares the host's indexes on a Tron chain's InternalTransfer table,
+// which the built-in schema does not have.
+//
+//go:embed internalTransferIndexes.graphql
+var internalTransferIndexes string
+
 // applyHostIndexes sets the indexes of sdl, a schema whose types are named "<prefix>__<table>",
-// from hostSchema, whose types use Ethereum mainnet's prefix; the host passes its built-in schema.
+// from hostSchema, whose types use Ethereum mainnet's prefix.
 // A table that hostSchema also declares gets exactly hostSchema's indexes, matched by field. Any
 // other table keeps the indexes sdl declares. It returns an error if sdl lacks a field that carries
 // an index in hostSchema.

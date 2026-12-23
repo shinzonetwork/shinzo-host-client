@@ -1738,8 +1738,8 @@ github.com/sourcenetwork/corekv/namespace v0.3.1 h1:XllaUw6cteZkJYC5tgcJ40c6hIMh
 github.com/sourcenetwork/corekv/namespace v0.3.1/go.mod h1:uidxEQZsJ1eqecq1Zn5NipnFAgxL+VyXB6bPGziBewk=
 github.com/sourcenetwork/corelog v0.0.9 h1:wpoBbvju4wYtwpolfpGo8CrUVsRI8Gz1IeaXPQCW8yY=
 github.com/sourcenetwork/corelog v0.0.9/go.mod h1:cMabHgs3kARgYTQeQYSOmaGGP8XMU6sZrHd8LFrL3zA=
-github.com/sourcenetwork/defradb v1.0.1-0.20261031181049-30c5f41e1ef7 h1:6rz7ul+Shipz5HZbTMTkQnYSjkOuWIbBN3FjfZex2I4=
-github.com/sourcenetwork/defradb v1.0.1-0.20261031181049-30c5f41e1ef7/go.mod h1:IjcVXD9v9EYcla7UXnv7U1T0A0s49cIrp7+RWPSPvpI=
+github.com/sourcenetwork/defradb v1.0.1-0.20261218145450-91abd04967e5 h1:mMdnVMYHd09MY3gPQHnIjoT2gc18xWdTQvEKaZJQtPQ=
+github.com/sourcenetwork/defradb v1.0.1-0.20261218145450-91abd04967e5/go.mod h1:5x2JV1gcr1pnzLeSj8YvoE1a6rniSo4JuWzfLtlYxNM=
 github.com/sourcenetwork/go-p2p v0.1.12 h1:KeoA1GT6pPnsou8B/L+aIWIJi1eYrWt87XCixj+o/cg=
 github.com/sourcenetwork/go-p2p v0.1.12/go.mod h1:Widw0pR4fnvMee1IDQHxde+3II6RLGo32P6N/HfO+Ws=
 github.com/sourcenetwork/goji v0.0.10 h1:PKHVSE19TQRKe6FdFWiPgKfyji4UCuPSuKf44X7aZMA=

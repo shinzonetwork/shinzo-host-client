@@ -27,6 +27,11 @@ var generatorSchema string
 //go:embed testdata/generator_tokens_schema.graphql
 var generatorTokensSchema string
 
+// generatorTronSchema is a schema as a full-mode generator serves it for Tron mainnet.
+//
+//go:embed testdata/generator_tron_schema.graphql
+var generatorTronSchema string
+
 var (
 	ethereum      = chain.EVM(chain.EthereumMainnet)
 	validResponse = Response{Network: chain.EthereumMainnet, Schema: generatorSchema}
@@ -80,6 +85,11 @@ func TestFetchSchema_Checks(t *testing.T) {
 			wantErr: ErrSchemaMissingType,
 		},
 		{
+			desc:    "Tron generator's tables",
+			resp:    Response{Network: chain.EthereumMainnet, Schema: strings.ReplaceAll(generatorTronSchema, "Tron__Mainnet__", chain.EthereumMainnet+"__")},
+			wantErr: ErrSchemaTronTables,
+		},
+		{
 			desc:    "missing indexed field",
 			resp:    Response{Network: chain.EthereumMainnet, Schema: strings.Replace(generatorSchema, "number: Int @index", "", 1)},
 			wantErr: ErrSchemaMissingIndexedField,
@@ -105,6 +115,20 @@ func TestFetchSchema_Checks(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A Tron generator serves InternalTransfer with only its height indexed. The host also indexes its
+// transaction, as it does for the other tables with a transaction.
+func TestFetchSchema_InternalTransferIndexes(t *testing.T) {
+	tron := chain.Tron("Tron__Mainnet")
+	srv := serveSchema(t, Response{Network: tron.Prefix, Schema: generatorTronSchema})
+
+	sdl, err := FetchSchema(context.Background(), NewSchemaHTTPClient(testSchemaConfig), testIndexerSchemaURL(srv), tron)
+	require.NoError(t, err)
+	require.Subset(t, appliedIndexes(t, sdl, tron.Prefix), []string{
+		"InternalTransfer._transactionID(descending=false) unique=false",
+		"InternalTransfer.blockNumber(descending=false) unique=false",
+	})
 }
 
 // A tokens-mode generator's schema is refused when one of its tables does not index its height

@@ -32,9 +32,10 @@ const (
 	docTypeBlock = "Block"
 
 	// Lowercase forms used by replication filter as collection-type tags.
-	colTypeTransaction     = "transaction"
-	colTypeLog             = "log"
-	colTypeAccessListEntry = "accessListEntry"
+	colTypeTransaction      = "transaction"
+	colTypeLog              = "log"
+	colTypeAccessListEntry  = "accessListEntry"
+	colTypeInternalTransfer = "internalTransfer"
 )
 
 // Replication filter modes.
