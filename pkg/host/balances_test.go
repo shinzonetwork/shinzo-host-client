@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/cosmos/btcutil/base58"
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
 	"github.com/decred/dcrd/dcrec/secp256k1/v4/ecdsa"
 	"github.com/shinzonetwork/shinzo-evidence-codec/sig"
@@ -24,10 +25,10 @@ import (
 
 // A balances read asks every generator of the chain at once and answers with all of their reads, in
 // the order of the chain's generators, when each is signed by one of the chain's signers and reads
-// the chain, token and accounts asked for. Any other answer fails the read with 502, with 422 when a
-// generator's node ran out of CPU time, or with 400 and a generator's reason when every generator
-// found the request invalid. A request this host cannot serve is refused with 400 without asking a
-// generator.
+// the chain, token, accounts and owners asked for, with any account not asked for held by one of the
+// owners. Any other answer fails the read with 502, with 422 when a generator cannot make the read in
+// one call of its node, or with 400 and a generator's reason when every generator found the request
+// invalid. A request this host cannot serve is refused with 400 without asking a generator.
 func TestBalancesHandler(t *testing.T) {
 	t.Parallel()
 	const (
@@ -101,6 +102,21 @@ func TestBalancesHandler(t *testing.T) {
 	}
 	solanaRead.Number, solanaRead.Hash, solanaRead.ParentHash = 483233442, "5KmzsWBXEiHqRgrHLT7p8EjW5BuUoYzEMdXTwp8fvoim", "3GzjCckVcPwYaypv29923HTZ5Z7JKtkWjFkF7RpdhowC"
 	solanaHonest := sign(keys[0], solanaRead)
+	// ownerRead is a read of one account and of solanaOwner, who holds the other.
+	const solanaOwner = "A3znyaRYUvi7GbQv1pp9CqqiVo7anddU9rPKFH55V28R"
+	ownerRead := solanaRead
+	ownerRead.Owners = []string{solanaOwner}
+	ownerRead.Accounts = slices.Clone(solanaRead.Accounts)
+	ownerRead.Accounts[0].Owner = solanaOwner
+	withoutOwners := ownerRead
+	withoutOwners.Owners = nil
+	strayAccount := ownerRead
+	strayAccount.Accounts = slices.Clone(ownerRead.Accounts)
+	strayAccount.Accounts[0].Owner = "Q6XprfkF8RQQKoQVG33xT88H7wi8Uk1B1CC7YAs69Gi"
+	tooManyOwners := make([]string, maxBalanceOwners+1)
+	for i := range tooManyOwners {
+		tooManyOwners[i] = base58.Encode(bytes.Repeat([]byte{byte(i + 1)}, 32))
+	}
 
 	type answer struct {
 		status int
@@ -116,6 +132,7 @@ func TestBalancesHandler(t *testing.T) {
 		disabled   bool     // the chain is configured but this host does not serve it
 		token      string   // token when empty
 		accounts   []string // asked when nil
+		owners     []string
 		answers    []answer // one generator each
 		wantStatus int
 		want       []signedBalances
@@ -127,6 +144,7 @@ func TestBalancesHandler(t *testing.T) {
 		{name: "a read signed by a key that is not the chain's", answers: []answer{ok(honest), ok(sign(keys[2], read(asked...)))}, wantStatus: http.StatusBadGateway},
 		{name: "a signature over another statement", answers: []answer{ok(forged)}, wantStatus: http.StatusBadGateway},
 		{name: "a read of other accounts", answers: []answer{ok(sign(keys[0], otherAccounts))}, wantStatus: http.StatusBadGateway},
+		{name: "a read missing an account", answers: []answer{ok(sign(keys[0], read(asked[0])))}, wantStatus: http.StatusBadGateway},
 		{name: "a read of another token", answers: []answer{ok(sign(keys[0], otherToken))}, wantStatus: http.StatusBadGateway},
 		{name: "a read of another chain", answers: []answer{ok(sign(keys[0], otherChain))}, wantStatus: http.StatusBadGateway},
 		// Read whole, the answer would verify.
@@ -148,6 +166,13 @@ func TestBalancesHandler(t *testing.T) {
 		// 31 ones decode to 31 zero bytes.
 		{name: "a solana account of 31 bytes", chain: solanaCAIP2, token: solanaToken, accounts: []string{strings.Repeat("1", 31)}, answers: []answer{ok(solanaHonest)}, wantStatus: http.StatusBadRequest},
 		{name: "a solana account on a tron chain", accounts: solanaAsked[:1], answers: []answer{ok(honest)}, wantStatus: http.StatusBadRequest},
+		{name: "an owner's account on a solana chain", chain: solanaCAIP2, token: solanaToken, accounts: solanaAsked[:1], owners: []string{solanaOwner}, answers: []answer{ok(sign(keys[0], ownerRead))}, wantStatus: http.StatusOK, want: []signedBalances{sign(keys[0], ownerRead)}},
+		{name: "a read without the owners asked for", chain: solanaCAIP2, token: solanaToken, accounts: solanaAsked[:1], owners: []string{solanaOwner}, answers: []answer{ok(sign(keys[0], withoutOwners))}, wantStatus: http.StatusBadGateway},
+		{name: "a read of an account no owner asked for holds", chain: solanaCAIP2, token: solanaToken, accounts: solanaAsked[:1], owners: []string{solanaOwner}, answers: []answer{ok(sign(keys[0], strayAccount))}, wantStatus: http.StatusBadGateway},
+		{name: "owners on a tron chain", owners: []string{asked[0]}, answers: []answer{ok(honest)}, wantStatus: http.StatusBadRequest},
+		{name: "an owner twice", chain: solanaCAIP2, token: solanaToken, accounts: solanaAsked, owners: []string{solanaOwner, solanaOwner}, answers: []answer{ok(solanaHonest)}, wantStatus: http.StatusBadRequest},
+		{name: "a solana owner of 31 bytes", chain: solanaCAIP2, token: solanaToken, accounts: solanaAsked, owners: []string{strings.Repeat("1", 31)}, answers: []answer{ok(solanaHonest)}, wantStatus: http.StatusBadRequest},
+		{name: "more owners than a generator looks up", chain: solanaCAIP2, token: solanaToken, accounts: solanaAsked, owners: tooManyOwners, answers: []answer{ok(solanaHonest)}, wantStatus: http.StatusBadRequest},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -171,9 +196,10 @@ func TestBalancesHandler(t *testing.T) {
 					var req struct {
 						Token    string   `json:"token"`
 						Accounts []string `json:"accounts"`
+						Owners   []string `json:"owners"`
 					}
 					if r.Method != http.MethodPost || r.URL.Path != balancesEndpoint || json.NewDecoder(r.Body).Decode(&req) != nil ||
-						req.Token != requestedToken || !slices.Equal(req.Accounts, accounts) {
+						req.Token != requestedToken || !slices.Equal(req.Accounts, accounts) || !slices.Equal(req.Owners, tc.owners) {
 						http.Error(w, "not the read asked for", http.StatusBadRequest)
 						return
 					}
@@ -194,7 +220,7 @@ func TestBalancesHandler(t *testing.T) {
 			if !tc.disabled {
 				h.chains = []chain.Collections{served.Collections()}
 			}
-			body, err := json.Marshal(balancesRequest{Chain: chainID, Token: requestedToken, Accounts: accounts})
+			body, err := json.Marshal(balancesRequest{Chain: chainID, Token: requestedToken, Accounts: accounts, Owners: tc.owners})
 			require.NoError(t, err)
 
 			w := httptest.NewRecorder()
