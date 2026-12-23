@@ -1110,3 +1110,159 @@ func TestVerifySolana(t *testing.T) {
 		})
 	}
 }
+
+// writer is one named way to write documents to a test node.
+type writer struct {
+	name  string
+	write func(t *testing.T, n *node.Node)
+}
+
+// unsignedAt101 returns ways another node can write a BlockAttestation at slot 101 that no listed
+// signer signed for that slot.
+func unsignedAt101(t *testing.T) []writer {
+	t.Helper()
+	b101 := newSolanaBlock(t, 101, 100)
+	encoded, err := b101.statement.Encode()
+	require.NoError(t, err)
+	other, err := newSolanaBlock(t, 103, 100).statement.Encode()
+	require.NoError(t, err)
+	sign := func(b []byte) string {
+		hash := sha256.Sum256(b)
+		return hex.EncodeToString(ecdsa.Sign(keys[0], hash[:]).Serialize())
+	}
+	// at101 writes a BlockAttestation at slot 101 over b in listed signer 0's name.
+	at101 := func(t *testing.T, n *node.Node, b []byte, signature string) {
+		t.Helper()
+		add(t, n, tokens.BlockAttestation.Name, map[string]any{
+			"blockNumber": int64(101), "blockHash": b101.statement.Hash, "statement": hex.EncodeToString(b),
+			"signatureType": sig.TypeES256K, "signer": signer(0), "signature": signature,
+		})
+	}
+	return []writer{
+		{"an unlisted signer's block", func(t *testing.T, n *node.Node) { attest(t, n, 2, b101.statement) }},
+		{"a signature that does not verify", func(t *testing.T, n *node.Node) { at101(t, n, encoded, "3006020101020101") }},
+		{"a signed statement that does not decode", func(t *testing.T, n *node.Node) { at101(t, n, []byte{1}, sign([]byte{1})) }},
+		{"a signed statement for slot 103", func(t *testing.T, n *node.Node) { at101(t, n, other, sign(other)) }},
+	}
+}
+
+// On Solana the verifier passes over an attested slot where no group of listed signers agrees,
+// whoever wrote its attestations, and verifies the next block whose parent is the last verified
+// block.
+func TestVerifySolanaPassesSlotsWithoutAgreement(t *testing.T) {
+	b100, b101, b103 := newSolanaBlock(t, 100, 99), newSolanaBlock(t, 101, 100), newSolanaBlock(t, 103, 100)
+	cases := append(unsignedAt101(t), writer{"a block one of two listed signers signed", func(t *testing.T, n *node.Node) {
+		addHeader(t, n, b101)
+		attest(t, n, 0, b101.statement)
+	}})
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			n := newVerifierNode(t)
+			tc.write(t, n)
+			addAttestedBlock(t, n, b103)
+			v, err := New(n, solanaConfig(chain.Start{Block: 100, Hash: b100.statement.Hash}), tokens, Hooks{})
+			require.NoError(t, err)
+
+			got, _, err := v.verify(t.Context(), 101, &rule.Block{Number: 100, Hash: b100.statement.Hash})
+			require.NoError(t, err)
+			require.Equal(t, b103.statement.Hash, got.Hash)
+		})
+	}
+}
+
+// On Solana the verifier does not pass over a slot where a group of listed signers agrees, and when
+// it verifies no block it reports why at the lowest slot a listed signer signed.
+func TestVerifySolanaReportsTheSlotItWaitsAt(t *testing.T) {
+	b100, b102 := newSolanaBlock(t, 100, 99), newSolanaBlock(t, 102, 100)
+	b103, b104 := newSolanaBlock(t, 103, 102), newSolanaBlock(t, 104, 100)
+	type waits struct {
+		name  string
+		write func(t *testing.T, n *node.Node)
+		want  []string
+	}
+	cases := []waits{{
+		name: "a block agreed with a parent the host lacks, below one agreed on the last verified block",
+		write: func(t *testing.T, n *node.Node) {
+			addAttestedBlock(t, n, b103)
+			addAttestedBlock(t, n, b104)
+		},
+		want: []string{"block 103: ", rule.ReasonParent},
+	}}
+	for _, w := range unsignedAt101(t) {
+		cases = append(cases, waits{
+			name: w.name + " below a block one of two listed signers signed",
+			write: func(t *testing.T, n *node.Node) {
+				w.write(t, n)
+				addHeader(t, n, b102)
+				attest(t, n, 0, b102.statement)
+				addAttestedBlock(t, n, b103)
+			},
+			want: []string{"block 102: ", rule.ReasonNoAgreement},
+		})
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			n := newVerifierNode(t)
+			tc.write(t, n)
+			v, err := New(n, solanaConfig(chain.Start{Block: 100, Hash: b100.statement.Hash}), tokens, Hooks{})
+			require.NoError(t, err)
+
+			_, _, err = v.verify(t.Context(), 101, &rule.Block{Number: 100, Hash: b100.statement.Hash})
+			require.ErrorIs(t, err, errAwaitingDocuments)
+			for _, want := range tc.want {
+				require.ErrorContains(t, err, want)
+			}
+		})
+	}
+}
+
+// On Solana one try checks at most scanHeights attested slots: a block above that many slots without
+// agreement waits for the next try, after the slots below it verify or more documents arrive.
+func TestVerifySolanaChecksAtMostScanHeights(t *testing.T) {
+	b100 := newSolanaBlock(t, 100, 99)
+	for _, passed := range []uint64{scanHeights - 1, scanHeights} {
+		t.Run(fmt.Sprint(passed), func(t *testing.T) {
+			n := newVerifierNode(t)
+			for slot := uint64(101); slot <= 100+passed; slot++ {
+				attest(t, n, 2, newSolanaBlock(t, slot, 100).statement)
+			}
+			next := newSolanaBlock(t, 101+passed, 100)
+			addAttestedBlock(t, n, next)
+			v, err := New(n, solanaConfig(chain.Start{Block: 100, Hash: b100.statement.Hash}), tokens, Hooks{})
+			require.NoError(t, err)
+
+			got, _, err := v.verify(t.Context(), 101, &rule.Block{Number: 100, Hash: b100.statement.Hash})
+			if passed < scanHeights {
+				require.NoError(t, err)
+				require.Equal(t, next.statement.Hash, got.Hash)
+				return
+			}
+			require.ErrorIs(t, err, errAwaitingDocuments)
+		})
+	}
+}
+
+// On Solana each try checks the slots below the one the chain waits at again, and an unlisted
+// signer at one of them is reported once.
+func TestRunReportsAPassedSlotOnce(t *testing.T) {
+	n := newVerifierNode(t)
+	b100, b101, b102 := newSolanaBlock(t, 100, 99), newSolanaBlock(t, 101, 100), newSolanaBlock(t, 102, 100)
+	addAttestedBlock(t, n, b100)
+	attest(t, n, 2, b101.statement)
+	addHeader(t, n, b102)
+	attest(t, n, 0, b102.statement)
+
+	var unlisted atomic.Int32
+	v, err := New(n, solanaConfig(chain.Start{Block: 100, Hash: b100.statement.Hash}), tokens, Hooks{
+		Unlisted: func() { unlisted.Add(1) },
+	})
+	require.NoError(t, err)
+	stop := run(v)
+	defer stop()
+	// Three tries at slot 101.
+	time.Sleep(2*retryInterval + retryInterval/2)
+	stop()
+
+	require.Len(t, verified(t, n), 1)
+	require.Equal(t, int32(1), unlisted.Load())
+}
