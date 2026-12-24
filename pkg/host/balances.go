@@ -12,8 +12,10 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strings"
 	"sync"
 
+	"github.com/cosmos/btcutil/base58"
 	"github.com/shinzonetwork/shinzo-evidence-codec/sig"
 	"github.com/shinzonetwork/shinzo-evidence-codec/statement"
 
@@ -28,7 +30,11 @@ const (
 
 	// maxBalanceAccounts is the most accounts a generator reads in one request. A larger read is
 	// refused here instead of by every generator.
-	maxBalanceAccounts = 100
+	maxBalanceAccounts = 99
+
+	// maxBalanceOwners is the most owners whose token accounts a Solana generator looks up in one
+	// request. A request naming more is refused here instead of by every generator.
+	maxBalanceOwners = 10
 
 	// maxBalancesAnswerBytes caps a generator's balances answer, with room over the answer to a read of
 	// maxBalanceAccounts accounts.
@@ -36,32 +42,35 @@ const (
 )
 
 var (
-	errBalancesChain      = errors.New("chain is not a tokens-mode tron chain this host serves")
-	errBalancesAddress    = errors.New("token and accounts must be 40 lower-case hex digits")
+	errBalancesChain      = errors.New("chain is not a tokens-mode tron or solana chain this host serves")
+	errBalancesAddress    = errors.New("token, accounts and owners must be 40 lower-case hex digits on tron, 32 bytes in base58 on solana")
 	errBalancesAccounts   = errors.New("accounts must name each account once, up to the most a generator reads")
+	errBalancesOwners     = errors.New("owners are read on solana only, each named once, up to the most a generator looks up")
 	errBalancesRefused    = errors.New("the generator refused the balances request")
 	errBalancesInvalid    = errors.New("the generator found the request invalid")
-	errBalancesCPUTimeout = errors.New("the generator's node stopped the read at its CPU time limit")
+	errBalancesNeedsSplit = errors.New("the generator cannot make the read in one call of its node")
 	errBalancesTooLarge   = errors.New("the generator's balances answer is too large")
 	errBalancesSigner     = errors.New("the read is not signed by one of the chain's signers")
-	errBalancesOtherRead  = errors.New("the read is of another chain, token or accounts")
+	errBalancesOtherRead  = errors.New("the read is of another chain, token, accounts or owners")
 )
 
 // tronAddressPattern is how balance statements write a Tron address.
 var tronAddressPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
-// balancesRequest asks for a listed token's supply, owner and the balances of accounts on a
-// tokens-mode Tron chain.
+// balancesRequest asks for a listed token's supply, the accounts with authority over it and the
+// balances of accounts on a tokens-mode Tron or Solana chain, and on Solana of owners' token accounts.
 type balancesRequest struct {
 	Chain    string   `json:"chain"`
 	Token    string   `json:"token"`
 	Accounts []string `json:"accounts"`
+	Owners   []string `json:"owners"`
 }
 
 // generatorBalancesRequest is a generator's balances route's request.
 type generatorBalancesRequest struct {
 	Token    string   `json:"token"`
 	Accounts []string `json:"accounts"`
+	Owners   []string `json:"owners"`
 }
 
 // signedBalances is a generator's read: the encoded balance statement in hex and the generator's
@@ -79,11 +88,11 @@ type balancesAnswer struct {
 }
 
 // serveBalances asks every generator of the chain for the read at once and answers with all of their
-// reads, each signed by one of the chain's signers and naming the chain, the token and the accounts
-// asked for. Each generator reads at its own node's newest final block. When any generator fails, so
-// does the read: with 400 and the first generator's reason when every generator found the request
-// invalid, with 422 when a generator's node stopped it at its CPU time limit, which fewer accounts at
-// a time can avoid, and with 502 otherwise.
+// reads, each signed by one of the chain's signers and naming the chain, the token, the accounts and
+// the owners asked for. Each generator reads at its own node's newest final block. When any generator
+// fails, so does the read: with 400 and the first generator's reason when every generator found the
+// request invalid, with 422 when a generator cannot make the read in one call of its node, which fewer
+// accounts or owners at a time can avoid, and with 502 otherwise.
 func (h *Host) serveBalances(w http.ResponseWriter, r *http.Request, client *http.Client) {
 	var req balancesRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -96,15 +105,16 @@ func (h *Host) serveBalances(w http.ResponseWriter, r *http.Request, client *htt
 		return
 	}
 
-	accounts := slices.Sorted(slices.Values(req.Accounts))
+	accounts, owners := slices.Sorted(slices.Values(req.Accounts)), slices.Sorted(slices.Values(req.Owners))
 	reads := make([]signedBalances, len(c.Generators))
 	errs := make([]error, len(c.Generators))
 	var wg sync.WaitGroup
 	for i, g := range c.Generators {
 		wg.Go(func() {
-			reads[i], errs[i] = askGeneratorBalances(r.Context(), client, g.URL, generatorBalancesRequest{Token: req.Token, Accounts: req.Accounts})
+			ask := generatorBalancesRequest{Token: req.Token, Accounts: req.Accounts, Owners: req.Owners}
+			reads[i], errs[i] = askGeneratorBalances(r.Context(), client, g.URL, ask)
 			if errs[i] == nil {
-				errs[i] = checkBalances(c, req.Token, accounts, reads[i])
+				errs[i] = checkBalances(c, req.Token, accounts, owners, reads[i])
 			}
 		})
 	}
@@ -116,12 +126,12 @@ func (h *Host) serveBalances(w http.ResponseWriter, r *http.Request, client *htt
 		if err == nil {
 			continue
 		}
-		logger.Sugar.Warnf("Generator %s did not answer a balances read of %d accounts of token %s: %v (chain: %s)",
-			c.Generators[i].URL, len(req.Accounts), req.Token, err, c.Prefix)
+		logger.Sugar.Warnf("Generator %s did not answer a balances read of %d accounts and %d owners of token %s: %v (chain: %s)",
+			c.Generators[i].URL, len(req.Accounts), len(req.Owners), req.Token, err, c.Prefix)
 		if errors.Is(err, errBalancesInvalid) {
 			invalid++
 		}
-		if errors.Is(err, errBalancesCPUTimeout) {
+		if errors.Is(err, errBalancesNeedsSplit) {
 			status = http.StatusUnprocessableEntity
 		} else if status == http.StatusOK {
 			status = http.StatusBadGateway
@@ -134,7 +144,7 @@ func (h *Host) serveBalances(w http.ResponseWriter, r *http.Request, client *htt
 	case http.StatusBadRequest:
 		http.Error(w, errs[0].Error(), status)
 	case http.StatusUnprocessableEntity:
-		http.Error(w, "a generator's node stopped the read at its CPU time limit, read fewer accounts at a time", status)
+		http.Error(w, "a generator cannot make the read in one call of its node, read fewer accounts or owners at a time", status)
 	case http.StatusBadGateway:
 		http.Error(w, "a generator did not answer with a read that verifies", status)
 	default:
@@ -145,15 +155,16 @@ func (h *Host) serveBalances(w http.ResponseWriter, r *http.Request, client *htt
 
 // checkBalancesRequest returns the chain req names, or why req cannot be served.
 func (h *Host) checkBalancesRequest(req balancesRequest) (chain.Config, error) {
-	c, ok := h.tokensChain(req.Chain, "tron")
+	c, ok := h.tokensChain(req.Chain, "tron", "solana")
 	if !ok {
 		return chain.Config{}, fmt.Errorf("%w: %q", errBalancesChain, req.Chain)
 	}
-	if !tronAddressPattern.MatchString(req.Token) {
+	namespace, _, _ := strings.Cut(c.CAIP2, ":")
+	if !isStatementAddress(namespace, req.Token) {
 		return chain.Config{}, fmt.Errorf("%w: %q", errBalancesAddress, req.Token)
 	}
 	for _, account := range req.Accounts {
-		if !tronAddressPattern.MatchString(account) {
+		if !isStatementAddress(namespace, account) {
 			return chain.Config{}, fmt.Errorf("%w: %q", errBalancesAddress, account)
 		}
 	}
@@ -161,13 +172,34 @@ func (h *Host) checkBalancesRequest(req balancesRequest) (chain.Config, error) {
 	if len(sorted) > maxBalanceAccounts || len(slices.Compact(sorted)) != len(req.Accounts) {
 		return chain.Config{}, fmt.Errorf("%w: up to %d", errBalancesAccounts, maxBalanceAccounts)
 	}
+	owners := slices.Sorted(slices.Values(req.Owners))
+	if (len(owners) > 0 && namespace != "solana") || len(owners) > maxBalanceOwners || len(slices.Compact(owners)) != len(req.Owners) {
+		return chain.Config{}, fmt.Errorf("%w: up to %d", errBalancesOwners, maxBalanceOwners)
+	}
+	for _, owner := range req.Owners {
+		if !isStatementAddress(namespace, owner) {
+			return chain.Config{}, fmt.Errorf("%w: %q", errBalancesAddress, owner)
+		}
+	}
 	return c, nil
 }
 
+// isStatementAddress reports whether address is written as balance statements write addresses on a
+// chain of namespace.
+func isStatementAddress(namespace, address string) bool {
+	switch namespace {
+	case "tron":
+		return tronAddressPattern.MatchString(address)
+	case "solana":
+		return len(base58.Decode(address)) == 32 //nolint:mnd // a Solana address is 32 bytes
+	}
+	return false
+}
+
 // askGeneratorBalances asks the generator whose HTTP API is at base for a read. A refusal of the
-// request as invalid returns errBalancesInvalid with the generator's reason, a refusal for the node's
-// CPU time limit returns errBalancesCPUTimeout, and an answer over maxBalancesAnswerBytes returns
-// errBalancesTooLarge.
+// request as invalid returns errBalancesInvalid with the generator's reason, a refusal because one
+// call of the node cannot make the read returns errBalancesNeedsSplit, and an answer over
+// maxBalancesAnswerBytes returns errBalancesTooLarge.
 func askGeneratorBalances(ctx context.Context, client *http.Client, base string, req generatorBalancesRequest) (signedBalances, error) {
 	endpoint, err := url.JoinPath(base, balancesEndpoint)
 	if err != nil {
@@ -198,7 +230,7 @@ func askGeneratorBalances(ctx context.Context, client *http.Client, base string,
 		}
 		return signedBalances{}, fmt.Errorf("%w: %s", errBalancesInvalid, refusal.Message)
 	case http.StatusUnprocessableEntity:
-		return signedBalances{}, errBalancesCPUTimeout
+		return signedBalances{}, errBalancesNeedsSplit
 	default:
 		return signedBalances{}, fmt.Errorf("%w: %s", errBalancesRefused, resp.Status)
 	}
@@ -216,9 +248,10 @@ func askGeneratorBalances(ctx context.Context, client *http.Client, base string,
 	return answer, nil
 }
 
-// checkBalances checks that read is signed by one of c's signers and is a read of token's accounts on
-// c, accounts in ascending order.
-func checkBalances(c chain.Config, token string, accounts []string, read signedBalances) error {
+// checkBalances checks that read is signed by one of c's signers and is a read of token on c that
+// names owners and lists each of accounts, and any other account only when one of owners holds it.
+// accounts and owners are in ascending order.
+func checkBalances(c chain.Config, token string, accounts, owners []string, read signedBalances) error {
 	if !slices.Contains(c.Signers, read.Signer) {
 		return fmt.Errorf("%w: %s", errBalancesSigner, read.Signer)
 	}
@@ -233,8 +266,20 @@ func checkBalances(c chain.Config, token string, accounts []string, read signedB
 	if err != nil {
 		return err
 	}
-	asked := func(a statement.Account, address string) bool { return a.Address == address }
-	if b.Chain != c.CAIP2 || b.Token != token || !slices.EqualFunc(b.Accounts, accounts, asked) {
+	if b.Chain != c.CAIP2 || b.Token != token || !slices.Equal(b.Owners, owners) {
+		return errBalancesOtherRead
+	}
+	// A statement lists each account once, so counting the accounts asked for finds any left out.
+	listed := 0
+	for _, a := range b.Accounts {
+		switch {
+		case slices.Contains(accounts, a.Address):
+			listed++
+		case !slices.Contains(owners, a.Owner):
+			return errBalancesOtherRead
+		}
+	}
+	if listed != len(accounts) {
 		return errBalancesOtherRead
 	}
 	return nil
