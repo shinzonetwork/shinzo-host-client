@@ -33,9 +33,12 @@ const (
 	// request. A request naming more is refused here instead of by every generator.
 	maxBalanceOwners = 10
 
-	// maxBalancesAnswerBytes caps a generator's balances answer. The answer to the largest read,
-	// maxBalanceAccounts frozen accounts each at the largest balance, is 26,022 bytes.
-	maxBalancesAnswerBytes = 64 << 10
+	// maxBalancesAnswerBytes caps a generator's balances answer. A Solana owner asked for alone is read
+	// with all of its token accounts. On 2026-12-27 the most USDT token accounts any of the 1,000
+	// largest owners held was 2,057 (counted with getTokenAccountsByOwner), and the answer for that
+	// owner was 414,931 bytes, about 202 bytes per account, so the cap holds an owner of about 5,000
+	// accounts. A larger answer fails the read with 502.
+	maxBalancesAnswerBytes = 1 << 20
 )
 
 var (
