@@ -34,13 +34,7 @@ func TestBalancesHandler(t *testing.T) {
 		caip2 = "tron:728126428"
 		token = "a614f803b6fd780986a42c78ec9c7f77e6ded13c"
 	)
-	var keys []*secp256k1.PrivateKey
-	var signers []string
-	for i := range 3 {
-		seed := sha256.Sum256([]byte{byte(i)})
-		keys = append(keys, secp256k1.PrivKeyFromBytes(seed[:]))
-		signers = append(signers, hex.EncodeToString(keys[i].PubKey().SerializeCompressed()))
-	}
+	keys, signers := testSigners(3)
 	signers = signers[:2] // the third key signs, but is not one of the chain's signers
 
 	// Asked out of order: a read lists them in ascending order.
@@ -72,12 +66,14 @@ func TestBalancesHandler(t *testing.T) {
 	otherToken.Token = "91bed8e784249c91611e61c4585c40e21fd0ace2"
 	otherChain := read(asked...)
 	otherChain.Chain = "tron:2494104990"
+	withOwners := read(asked...)
+	withOwners.Owners = []string{"0fa695d6b065707cb4e0ef73b751c93347682bf2"}
 	forged := sign(keys[0], read(asked...))
 	forged.Signature = sign(keys[0], otherToken).Signature
 	honestJSON, err := json.Marshal(honest)
 	require.NoError(t, err)
 
-	// The largest read a generator answers: the most accounts, each with the largest balance.
+	// The largest read: the most accounts, each frozen and with the largest balance.
 	largest := make([]string, maxBalanceAccounts)
 	for i := range largest {
 		largest[i] = fmt.Sprintf("%040x", i+1)
@@ -115,6 +111,7 @@ func TestBalancesHandler(t *testing.T) {
 		{name: "a read of other accounts", answers: []answer{ok(sign(keys[0], otherAccounts))}, wantStatus: http.StatusBadGateway},
 		{name: "a read of another token", answers: []answer{ok(sign(keys[0], otherToken))}, wantStatus: http.StatusBadGateway},
 		{name: "a read of another chain", answers: []answer{ok(sign(keys[0], otherChain))}, wantStatus: http.StatusBadGateway},
+		{name: "a read naming owners", answers: []answer{ok(sign(keys[0], withOwners))}, wantStatus: http.StatusBadGateway},
 		// Read whole, the answer would verify.
 		{name: "an answer over the cap", answers: []answer{{http.StatusOK, append(bytes.Repeat([]byte(" "), maxBalancesAnswerBytes), honestJSON...)}}, wantStatus: http.StatusBadGateway},
 		{name: "a node out of CPU time", answers: []answer{ok(honest), cpuTimeout}, wantStatus: http.StatusUnprocessableEntity},
@@ -146,8 +143,8 @@ func TestBalancesHandler(t *testing.T) {
 			served := chain.Config{Prefix: "Tron__Mainnet", Mode: chain.ModeTokens, CAIP2: chainID, Signers: signers, Required: 2}
 			for _, a := range tc.answers {
 				generator := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					// Decoded with the generator's field names, not the host's request type, so a
-					// renamed field on either side fails here.
+					// Decoded with a struct spelling the generator's field names, so renaming a JSON
+					// field of generatorBalancesRequest fails here.
 					var req struct {
 						Token    string   `json:"token"`
 						Accounts []string `json:"accounts"`

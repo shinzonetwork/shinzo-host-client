@@ -1,7 +1,6 @@
 package host
 
 import (
-	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -9,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"regexp"
 	"slices"
 	"sync"
@@ -30,15 +28,15 @@ const (
 	// refused here instead of by every generator.
 	maxBalanceAccounts = 100
 
-	// maxBalancesAnswerBytes caps a generator's balances answer, with room over the answer to a read of
-	// maxBalanceAccounts accounts.
+	// maxBalancesAnswerBytes caps a generator's balances answer. The answer to the largest read,
+	// maxBalanceAccounts frozen accounts each at the largest balance, is 26,022 bytes.
 	maxBalancesAnswerBytes = 64 << 10
 )
 
 var (
 	errBalancesChain      = errors.New("chain is not a tokens-mode tron chain this host serves")
 	errBalancesAddress    = errors.New("token and accounts must be 40 lower-case hex digits")
-	errBalancesAccounts   = errors.New("accounts must name each account once, up to the most a generator reads")
+	errBalancesAccounts   = errors.New("accounts must name each account once")
 	errBalancesRefused    = errors.New("the generator refused the balances request")
 	errBalancesInvalid    = errors.New("the generator found the request invalid")
 	errBalancesCPUTimeout = errors.New("the generator's node stopped the read at its CPU time limit")
@@ -50,8 +48,8 @@ var (
 // tronAddressPattern is how balance statements write a Tron address.
 var tronAddressPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
-// balancesRequest asks for a listed token's supply, owner and the balances of accounts on a
-// tokens-mode Tron chain.
+// balancesRequest asks for the supply of a token the chain's generators track, its contract's owner()
+// address, and the balances of accounts on a tokens-mode Tron chain.
 type balancesRequest struct {
 	Chain    string   `json:"chain"`
 	Token    string   `json:"token"`
@@ -82,21 +80,21 @@ type balancesAnswer struct {
 // reads, each signed by one of the chain's signers and naming the chain, the token and the accounts
 // asked for. Each generator reads at its own node's newest final block. When any generator fails, so
 // does the read: with 400 and the first generator's reason when every generator found the request
-// invalid, with 422 when a generator's node stopped it at its CPU time limit, which fewer accounts at
-// a time can avoid, and with 502 otherwise.
+// invalid, with 422 when a generator's java-tron node ended its constant call at the node's CPU time
+// limit (the generator reads all accounts in one call, so fewer accounts per request can fit), and
+// with 502 otherwise.
 func (h *Host) serveBalances(w http.ResponseWriter, r *http.Request, client *http.Client) {
 	var req balancesRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "the request is not a balances request", http.StatusBadRequest)
 		return
 	}
-	c, err := h.checkBalancesRequest(req)
+	c, accounts, err := h.checkBalancesRequest(req)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 
-	accounts := slices.Sorted(slices.Values(req.Accounts))
 	reads := make([]signedBalances, len(c.Generators))
 	errs := make([]error, len(c.Generators))
 	var wg sync.WaitGroup
@@ -143,25 +141,26 @@ func (h *Host) serveBalances(w http.ResponseWriter, r *http.Request, client *htt
 	}
 }
 
-// checkBalancesRequest returns the chain req names, or why req cannot be served.
-func (h *Host) checkBalancesRequest(req balancesRequest) (chain.Config, error) {
+// checkBalancesRequest returns the chain req names and its accounts in ascending order, or why req
+// cannot be served.
+func (h *Host) checkBalancesRequest(req balancesRequest) (chain.Config, []string, error) {
 	c, ok := h.tokensChain(req.Chain, "tron")
 	if !ok {
-		return chain.Config{}, fmt.Errorf("%w: %q", errBalancesChain, req.Chain)
+		return chain.Config{}, nil, fmt.Errorf("%w: %q", errBalancesChain, req.Chain)
 	}
 	if !tronAddressPattern.MatchString(req.Token) {
-		return chain.Config{}, fmt.Errorf("%w: %q", errBalancesAddress, req.Token)
+		return chain.Config{}, nil, fmt.Errorf("%w: %q", errBalancesAddress, req.Token)
 	}
 	for _, account := range req.Accounts {
 		if !tronAddressPattern.MatchString(account) {
-			return chain.Config{}, fmt.Errorf("%w: %q", errBalancesAddress, account)
+			return chain.Config{}, nil, fmt.Errorf("%w: %q", errBalancesAddress, account)
 		}
 	}
 	sorted := slices.Sorted(slices.Values(req.Accounts))
 	if len(sorted) > maxBalanceAccounts || len(slices.Compact(sorted)) != len(req.Accounts) {
-		return chain.Config{}, fmt.Errorf("%w: up to %d", errBalancesAccounts, maxBalanceAccounts)
+		return chain.Config{}, nil, fmt.Errorf("%w, at most %d", errBalancesAccounts, maxBalanceAccounts)
 	}
-	return c, nil
+	return c, sorted, nil
 }
 
 // askGeneratorBalances asks the generator whose HTTP API is at base for a read. A refusal of the
@@ -169,20 +168,7 @@ func (h *Host) checkBalancesRequest(req balancesRequest) (chain.Config, error) {
 // CPU time limit returns errBalancesCPUTimeout, and an answer over maxBalancesAnswerBytes returns
 // errBalancesTooLarge.
 func askGeneratorBalances(ctx context.Context, client *http.Client, base string, req generatorBalancesRequest) (signedBalances, error) {
-	endpoint, err := url.JoinPath(base, balancesEndpoint)
-	if err != nil {
-		return signedBalances{}, err
-	}
-	body, err := json.Marshal(req)
-	if err != nil {
-		return signedBalances{}, err
-	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
-	if err != nil {
-		return signedBalances{}, err
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	resp, err := client.Do(httpReq)
+	resp, err := postGenerator(ctx, client, base, balancesEndpoint, req)
 	if err != nil {
 		return signedBalances{}, err
 	}
@@ -202,15 +188,8 @@ func askGeneratorBalances(ctx context.Context, client *http.Client, base string,
 	default:
 		return signedBalances{}, fmt.Errorf("%w: %s", errBalancesRefused, resp.Status)
 	}
-	answerBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxBalancesAnswerBytes+1))
-	if err != nil {
-		return signedBalances{}, fmt.Errorf("read the balances answer: %w", err)
-	}
-	if len(answerBytes) > maxBalancesAnswerBytes {
-		return signedBalances{}, fmt.Errorf("%w: over %d bytes", errBalancesTooLarge, maxBalancesAnswerBytes)
-	}
 	var answer signedBalances
-	if err := json.Unmarshal(answerBytes, &answer); err != nil {
+	if err := readCapped(resp.Body, maxBalancesAnswerBytes, errBalancesTooLarge, &answer); err != nil {
 		return signedBalances{}, fmt.Errorf("read the balances answer: %w", err)
 	}
 	return answer, nil
@@ -234,7 +213,7 @@ func checkBalances(c chain.Config, token string, accounts []string, read signedB
 		return err
 	}
 	asked := func(a statement.Account, address string) bool { return a.Address == address }
-	if b.Chain != c.CAIP2 || b.Token != token || !slices.EqualFunc(b.Accounts, accounts, asked) {
+	if b.Chain != c.CAIP2 || b.Token != token || len(b.Owners) != 0 || !slices.EqualFunc(b.Accounts, accounts, asked) {
 		return errBalancesOtherRead
 	}
 	return nil

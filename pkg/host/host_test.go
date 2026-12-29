@@ -2086,13 +2086,7 @@ func TestStartHosting_VerifiesTokensModeBlocks(t *testing.T) {
 	ethereumGenerator := httptest.NewServer(schemaHandler(t, chain.EthereumMainnet))
 	t.Cleanup(ethereumGenerator.Close)
 
-	var keys []*secp256k1.PrivateKey
-	var signers []string
-	for i := range 2 {
-		seed := sha256.Sum256([]byte{byte(i)})
-		keys = append(keys, secp256k1.PrivKeyFromBytes(seed[:]))
-		signers = append(signers, hex.EncodeToString(keys[i].PubKey().SerializeCompressed()))
-	}
+	keys, signers := testSigners(2)
 	blocks := consecutiveBlocks(t, 100, 4)
 
 	cfg := *DefaultConfig
@@ -2207,4 +2201,17 @@ func addTokensDoc(ctx context.Context, t *testing.T, n *node.Node, collection st
 	doc, err := client.NewDocFromMap(ctx, fields, col.Version())
 	require.NoError(t, err)
 	require.NoError(t, col.AddDocument(ctx, doc))
+}
+
+// testSigners returns n keys made from the seeds 0 to n-1 and their public keys in hex, as a chain
+// lists its signers.
+func testSigners(n int) ([]*secp256k1.PrivateKey, []string) {
+	keys := make([]*secp256k1.PrivateKey, n)
+	signers := make([]string, n)
+	for i := range n {
+		seed := sha256.Sum256([]byte{byte(i)})
+		keys[i] = secp256k1.PrivKeyFromBytes(seed[:])
+		signers[i] = hex.EncodeToString(keys[i].PubKey().SerializeCompressed())
+	}
+	return keys, signers
 }

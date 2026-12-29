@@ -95,7 +95,7 @@ type generatorStateAnswer struct {
 func (h *Host) StateHandler() http.Handler {
 	client := schema.NewSchemaHTTPClient(h.config.Schema)
 	serving := make(chan struct{}, maxConcurrentStateReads)
-	read := func(serve func(http.ResponseWriter, *http.Request, *http.Client)) http.HandlerFunc {
+	limited := func(serve func(http.ResponseWriter, *http.Request, *http.Client)) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			select {
 			case serving <- struct{}{}:
@@ -111,8 +111,8 @@ func (h *Host) StateHandler() http.Handler {
 		}
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST "+stateEndpoint, read(h.serveState))
-	mux.HandleFunc("POST "+balancesEndpoint, read(h.serveBalances))
+	mux.HandleFunc("POST "+stateEndpoint, limited(h.serveState))
+	mux.HandleFunc("POST "+balancesEndpoint, limited(h.serveBalances))
 	return mux
 }
 
@@ -258,20 +258,7 @@ func (h *Host) stateRoot(ctx context.Context, header chain.Collection, height ui
 // askGeneratorState asks the generator whose HTTP API is at base for a proof of req's slots. An
 // answer over maxStateAnswerBytes returns errStateTooLarge.
 func askGeneratorState(ctx context.Context, client *http.Client, base string, req generatorStateRequest) ([]byte, error) {
-	endpoint, err := url.JoinPath(base, stateEndpoint)
-	if err != nil {
-		return nil, err
-	}
-	body, err := json.Marshal(req)
-	if err != nil {
-		return nil, err
-	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	resp, err := client.Do(httpReq)
+	resp, err := postGenerator(ctx, client, base, stateEndpoint, req)
 	if err != nil {
 		return nil, err
 	}
@@ -279,18 +266,43 @@ func askGeneratorState(ctx context.Context, client *http.Client, base string, re
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("%w: %s", errStateRefused, resp.Status)
 	}
-	answerBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxStateAnswerBytes+1))
-	if err != nil {
-		return nil, fmt.Errorf("read the state answer: %w", err)
-	}
-	if len(answerBytes) > maxStateAnswerBytes {
-		return nil, fmt.Errorf("%w: over %d bytes", errStateTooLarge, maxStateAnswerBytes)
-	}
 	var answer generatorStateAnswer
-	if err := json.Unmarshal(answerBytes, &answer); err != nil {
+	if err := readCapped(resp.Body, maxStateAnswerBytes, errStateTooLarge, &answer); err != nil {
 		return nil, fmt.Errorf("read the state answer: %w", err)
 	}
 	return answer.Proof, nil
+}
+
+// postGenerator sends req as JSON to endpoint of the generator whose HTTP API is at base. The caller
+// closes the answer's body.
+func postGenerator(ctx context.Context, client *http.Client, base, endpoint string, req any) (*http.Response, error) {
+	target, err := url.JoinPath(base, endpoint)
+	if err != nil {
+		return nil, err
+	}
+	body, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	return client.Do(httpReq)
+}
+
+// readCapped decodes the JSON in body into answer, and returns tooLarge when body holds more than
+// limit bytes.
+func readCapped(body io.Reader, limit int, tooLarge error, answer any) error {
+	raw, err := io.ReadAll(io.LimitReader(body, int64(limit)+1))
+	if err != nil {
+		return err
+	}
+	if len(raw) > limit {
+		return fmt.Errorf("%w: over %d bytes", tooLarge, limit)
+	}
+	return json.Unmarshal(raw, answer)
 }
 
 // provenValues checks proof against root for each of slots, which names lists as requested, and
