@@ -143,7 +143,7 @@ pruner:
 #     required: 2  # How many of the signers must agree on a block; on Tron and Solana more than half of them
 #     assets:
 #       - { id: 8d0d000ee44948fc98c9b98a4fa4921476f08b0d, supply_slot: "0x35" }  # Contract address and the storage slot of its total supply; on Tron the address without its 41 prefix, and no slot; on Solana the mint address in base58, and no slot
-#     start: { block: <height>, hash: <0x block hash> }  # The first block verified; its hash in lower-case hex, on Tron 0x and the block ID, on Solana base58
+#     start: { block: <height>, hash: <0x block hash> }  # The first block verified; its hash in lower-case hex, on Tron 0x and the block ID, on Solana base58; on Solana block is a slot that holds a block, since a skipped slot never verifies
 #     generators:
 #       - url: http://35.254.135.221:8080
 #         peer: /ip4/35.254.135.221/tcp/9171/p2p/12D3KooWDUdHSCXBM5Wb7te6ZdWMgqddw7tJ7npWSzXK5tQgBsbT

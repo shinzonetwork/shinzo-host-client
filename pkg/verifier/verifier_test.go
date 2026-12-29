@@ -1016,8 +1016,8 @@ func newSolanaBlock(t *testing.T, slot, parentSlot uint64) block {
 	}}
 }
 
-// On Solana each block after the first is checked at the lowest slot above the last verified block
-// that holds an attestation, so the skipped slots 101 and 102 are passed over.
+// On Solana the verifier checks the attested slots above the last verified block, so the skipped
+// slots 101 and 102 are passed over.
 func TestRunPassesSkippedSlots(t *testing.T) {
 	n := newVerifierNode(t)
 	b100, b103, b104 := newSolanaBlock(t, 100, 99), newSolanaBlock(t, 103, 100), newSolanaBlock(t, 104, 103)
@@ -1216,8 +1216,8 @@ func TestVerifySolanaReportsTheSlotItWaitsAt(t *testing.T) {
 	}
 }
 
-// On Solana one try checks at most scanHeights attested slots: a block above that many slots without
-// agreement waits for the next try, after the slots below it verify or more documents arrive.
+// On Solana one try checks at most scanHeights attested slots, so a block above that many slots
+// without agreement is not reached in that try.
 func TestVerifySolanaChecksAtMostScanHeights(t *testing.T) {
 	b100 := newSolanaBlock(t, 100, 99)
 	for _, passed := range []uint64{scanHeights - 1, scanHeights} {
@@ -1242,15 +1242,16 @@ func TestVerifySolanaChecksAtMostScanHeights(t *testing.T) {
 	}
 }
 
-// On Solana each try checks the slots below the one the chain waits at again, and an unlisted
-// signer at one of them is reported once.
+// An unlisted attestation is reported once per slot: at a slot passed over, checked by every try, and at a slot above
+// the next block, checked by tries before and after that block verifies.
 func TestRunReportsAPassedSlotOnce(t *testing.T) {
 	n := newVerifierNode(t)
-	b100, b101, b102 := newSolanaBlock(t, 100, 99), newSolanaBlock(t, 101, 100), newSolanaBlock(t, 102, 100)
+	b100, b101, b102, b103 := newSolanaBlock(t, 100, 99), newSolanaBlock(t, 101, 100), newSolanaBlock(t, 102, 100), newSolanaBlock(t, 103, 102)
 	addAttestedBlock(t, n, b100)
 	attest(t, n, 2, b101.statement)
 	addHeader(t, n, b102)
 	attest(t, n, 0, b102.statement)
+	attest(t, n, 2, b103.statement)
 
 	var unlisted atomic.Int32
 	v, err := New(n, solanaConfig(chain.Start{Block: 100, Hash: b100.statement.Hash}), tokens, Hooks{
@@ -1259,10 +1260,36 @@ func TestRunReportsAPassedSlotOnce(t *testing.T) {
 	require.NoError(t, err)
 	stop := run(v)
 	defer stop()
-	// Three tries at slot 101.
-	time.Sleep(2*retryInterval + retryInterval/2)
+	// Two tries check slots 101 to 103 while slot 102 waits for its second signer.
+	time.Sleep(retryInterval + retryInterval/2)
+	attest(t, n, 1, b102.statement)
+	require.Eventually(t, func() bool { return len(verified(t, n)) == 2 }, 5*retryInterval, 50*time.Millisecond)
+	// Tries above slot 102 check slot 103 again.
+	time.Sleep(retryInterval + retryInterval/2)
 	stop()
 
-	require.Len(t, verified(t, n), 1)
-	require.Equal(t, int32(1), unlisted.Load())
+	require.Equal(t, int32(2), unlisted.Load())
+}
+
+// A listed signer's block at a slot the verified block passes over is reported as passed over.
+func TestRunReportsAPassedOverBlock(t *testing.T) {
+	n := newVerifierNode(t)
+	b100, b101, b102 := newSolanaBlock(t, 100, 99), newSolanaBlock(t, 101, 100), newSolanaBlock(t, 102, 100)
+	addAttestedBlock(t, n, b100)
+	addHeader(t, n, b101)
+	attest(t, n, 0, b101.statement)
+	addAttestedBlock(t, n, b102)
+
+	// The hook runs on the verifier's goroutine; stop waits for it before the test reads dropped.
+	var dropped []string
+	v, err := New(n, solanaConfig(chain.Start{Block: 100, Hash: b100.statement.Hash}), tokens, Hooks{
+		Dropped: func(reason string) { dropped = append(dropped, reason) },
+	})
+	require.NoError(t, err)
+	stop := run(v)
+	defer stop()
+	require.Eventually(t, func() bool { return len(verified(t, n)) == 2 }, 5*retryInterval, 50*time.Millisecond)
+	stop()
+
+	require.Equal(t, []string{DroppedPassedOver}, dropped)
 }

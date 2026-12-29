@@ -77,6 +77,11 @@ type Start struct {
 	Hash  string `yaml:"hash"`
 }
 
+// Solana reports whether c is a Solana chain, whose heights are slots and can skip.
+func (c Config) Solana() bool {
+	return strings.HasPrefix(c.CAIP2, "solana:")
+}
+
 // RuleConfig returns the evidence codec's rule configuration of a tokens-mode chain: its CAIP-2 ID,
 // signers, required count and assets.
 func (c Config) RuleConfig() rule.Config {
@@ -174,7 +179,7 @@ func validateMode(c Config) error {
 			return fmt.Errorf("start.hash: %w", ErrMissingTokenKey)
 		}
 		validHash := startHashPattern.MatchString(c.Start.Hash)
-		if strings.HasPrefix(c.CAIP2, "solana:") {
+		if c.Solana() {
 			validHash = len(base58.Decode(c.Start.Hash)) == 32 //nolint:mnd // a Solana block hash is 32 bytes
 		}
 		if !validHash {

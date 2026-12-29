@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -46,10 +47,11 @@ const (
 
 	// scanHeights is the most attested heights the verifier checks in one try on Solana. It bounds a
 	// try's work while one listed signer is far ahead of the others. It must exceed the longest run of
-	// skipped slots, since attestations another node writes at every slot of a longer run hold the
-	// chain: in 375,000 mainnet slots between 484,563,823 and 485,013,822 the longest run was 4. On a
-	// test node a try over 32 heights, each with a header and one valid attestation, took 17 to 19 ms,
-	// and over 64 heights 32 to 34 ms.
+	// skipped slots, since attestations from a key the chain does not list at every slot of a longer
+	// run hold the chain: in the 450,000 mainnet slots from 484,563,823 to 485,013,822, as getBlocks on
+	// api.mainnet-beta.solana.com lists the finalized ones, the longest run was 4. A try over 32
+	// heights, each with a header and one valid attestation, took 17 to 19 ms on the package's test
+	// node, whose store is on local disk.
 	scanHeights = 32
 
 	// syncTimeout bounds one document sync, so a peer that never answers cannot hold up the
@@ -76,7 +78,10 @@ const (
 	DroppedEvidence     = "evidence"
 	DroppedCapture      = "capture"
 	DroppedBadCapture   = "bad_capture"
-	DroppedOther        = "other" // a reason this host does not know, from a newer codec
+	// DroppedPassedOver is a listed signer's block at a Solana slot that the verified block passes over: the agreed
+	// chain holds no block there.
+	DroppedPassedOver = "passed_over"
+	DroppedOther      = "other" // a reason this host does not know, from a newer codec
 )
 
 var (
@@ -100,11 +105,14 @@ type Hooks struct {
 	Unverified func(height uint64)
 	// Held is called with a height when it starts to hold and whenever the reason it holds changes.
 	// A height holds when the rule refuses it, or while it waits for documents once it has waited
-	// repairAfter with a later Header held, or stallAfter.
+	// repairAfter with a later Header held, or stallAfter. On Solana the height is the slot after the
+	// last verified block, which can be a skipped slot; the error logged with it names the slot where
+	// the chain waits.
 	Held func(height uint64)
 	// Dropped is called with one of the Dropped constants for each listed signer left out of a
-	// verified block, once per signer and reason. A held height reports nothing, since documents
-	// still to come can bring a signer into the agreed group.
+	// verified block, once per signer and reason, and with DroppedPassedOver for each listed signer
+	// whose block at a slot the verified block passes over did not count. A held height reports
+	// nothing, since documents still to come can bring a signer into the agreed group.
 	Dropped func(reason string)
 	// Unlisted is called for an attestation from a signer the chain does not list, once per height
 	// and signer.
@@ -149,16 +157,16 @@ type Verifier struct {
 	failingSince time.Time
 	held         bool
 	holdReason   string
-	// reported holds the heights and unlisted signers already passed to the Unlisted hook since the
-	// last verified block, so a height checked many times reports each of its signers once.
-	reported map[unlisted]bool
+	// reported holds the heights above the last verified block and the unlisted signers there already
+	// passed to the Unlisted hook, so a height checked many times reports each of its signers once.
+	reported map[unlistedAt]bool
 	// write records an accepted block. It is v.record except in one test, which makes a single
 	// write fail; no store failure a test can cause fails once and then clears.
 	write func(ctx context.Context, b rule.Block, signers []string) error
 }
 
-// unlisted is a height and a signer the chain does not list that attested there.
-type unlisted struct {
+// unlistedAt is a height and a signer the chain does not list that attested there.
+type unlistedAt struct {
 	height uint64
 	signer string
 }
@@ -183,11 +191,11 @@ func New(n *node.Node, c chain.Config, collections chain.Collections, hooks Hook
 		required:    config.Required,
 		startHeight: uint64(c.Start.Block), //nolint:gosec // chain.Validate refuses a negative start.block
 		startHash:   c.Start.Hash,
-		skipsSlots:  strings.HasPrefix(c.CAIP2, "solana:"),
+		skipsSlots:  c.Solana(),
 		hooks:       hooks,
 		repairAfter: repairAfter,
 		stallAfter:  stallAfter,
-		reported:    make(map[unlisted]bool),
+		reported:    make(map[unlistedAt]bool),
 	}
 	v.write = v.record
 	return v, nil
@@ -229,7 +237,8 @@ func (v *Verifier) Run(ctx context.Context) {
 			}
 			parent, height = &block, block.Number+1
 			v.unverified(height)
-			clear(v.reported)
+			// On Solana a try reports heights above the block it verifies; those stay reported.
+			maps.DeleteFunc(v.reported, func(k unlistedAt, _ bool) bool { return k.height <= block.Number })
 			repairWait, waitingSince, notStored = v.repairAfter, time.Now(), false
 			continue
 		}
@@ -338,14 +347,16 @@ func (v *Verifier) verify(ctx context.Context, height uint64, parent *rule.Block
 
 // verifyAttested returns the block after parent on Solana, where a slot can be skipped. It checks the
 // attested heights from height up in order, at most scanHeights of them, and passes over each one
-// where no group of listed signers agrees, so an attestation another node writes at a skipped slot,
-// or a listed signer's block that the others did not sign, does not hold the chain. Passing over a
-// height cannot verify a block that skips a held one, since the rule accepts a block only when its
-// parent is parent. It stops at the first height where a group agrees, so a block that listed
-// signers agree on is never passed over. When it accepts no block, it returns why not at the lowest
-// height a listed signer signed, which is where the chain waits.
+// where no group of listed signers agrees, so an attestation at a skipped slot from a key the chain
+// does not list, or a listed signer's block the others did not sign, does not hold the chain.
+// Passing over a height cannot verify a block that skips a held one, since the rule accepts a block
+// only when its parent is parent. It stops at the first height where a group agrees, so a block that
+// listed signers agree on is never passed over. Once it accepts a block, each listed signer that
+// signed a block at a height passed over is reported as DroppedPassedOver. When it accepts no block,
+// it returns why not at the lowest height a listed signer signed, which is where the chain waits.
 func (v *Verifier) verifyAttested(ctx context.Context, height uint64, parent *rule.Block) (rule.Block, []string, error) {
 	var why error
+	var passedOver []string // the listed signers of the blocks at heights passed over, once per height
 	from := height
 	for range scanHeights {
 		next, found, err := v.nextAttested(ctx, from)
@@ -361,9 +372,16 @@ func (v *Verifier) verifyAttested(ctx context.Context, height uint64, parent *ru
 		}
 		block, signers, err := v.accept(verdict, parent)
 		if err == nil {
+			if v.hooks.Dropped != nil {
+				for range passedOver {
+					v.hooks.Dropped(DroppedPassedOver)
+				}
+			}
 			return block, signers, nil
 		}
-		if why == nil && signed(verdict.Results) {
+		listed := verifiedSigners(verdict.Results)
+		passedOver = append(passedOver, listed...)
+		if why == nil && len(listed) > 0 {
 			why = err
 			if next != height {
 				why = fmt.Errorf("block %d: %w", next, err)
@@ -375,23 +393,26 @@ func (v *Verifier) verifyAttested(ctx context.Context, height uint64, parent *ru
 		from = next + 1
 	}
 	if why == nil {
-		why = fmt.Errorf("%w: no listed signer signed an attested block checked from %d", errAwaitingDocuments, height)
+		why = fmt.Errorf("%w: no attestation from a listed signer at the attested heights checked from %d", errAwaitingDocuments, height)
 	}
 	return rule.Block{}, nil, why
 }
 
-// signed reports whether results hold an attestation from a listed signer that verifies and names
-// the height checked. The rule checks an attestation's signer, signature, statement and height before
+// verifiedSigners returns the listed signers in results whose attestation verifies and names the height
+// checked, each once. The rule checks an attestation's signer, signature, statement and height before
 // anything else, so a result with any other reason, or none, passed those checks.
-func signed(results []rule.Result) bool {
-	return slices.ContainsFunc(results, func(r rule.Result) bool {
+func verifiedSigners(results []rule.Result) []string {
+	var signers []string
+	for _, r := range results {
 		switch r.Reason {
 		case rule.ReasonUnlisted, rule.ReasonSignature, rule.ReasonStatement, rule.ReasonWrongBlock:
-			return false
 		default:
-			return true
+			if !slices.Contains(signers, r.Signer) {
+				signers = append(signers, r.Signer)
+			}
 		}
-	})
+	}
+	return signers
 }
 
 // verdict returns the rule's verdict on the documents held at height, with parent as the previous
@@ -458,7 +479,7 @@ func awaitsDocuments(verdict rule.Verdict, parent *rule.Block, required int) boo
 // hook, once per height and signer.
 func (v *Verifier) reportUnlisted(height uint64, results []rule.Result) {
 	for _, r := range results {
-		key := unlisted{height: height, signer: r.Signer}
+		key := unlistedAt{height: height, signer: r.Signer}
 		if r.Reason != rule.ReasonUnlisted || v.reported[key] {
 			continue
 		}
