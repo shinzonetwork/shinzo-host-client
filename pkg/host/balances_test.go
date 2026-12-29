@@ -74,7 +74,7 @@ func TestBalancesHandler(t *testing.T) {
 	honestJSON, err := json.Marshal(honest)
 	require.NoError(t, err)
 
-	// The largest read: the most accounts, each frozen and with the largest balance.
+	// The largest Tron read: the most accounts, each frozen and with the largest balance.
 	largest := make([]string, maxBalanceAccounts)
 	for i := range largest {
 		largest[i] = fmt.Sprintf("%040x", i+1)
@@ -120,7 +120,7 @@ func TestBalancesHandler(t *testing.T) {
 	}
 	ok := func(b signedBalances) answer { return answer{http.StatusOK, b} }
 	down := answer{http.StatusServiceUnavailable, nil}
-	cpuTimeout := answer{http.StatusUnprocessableEntity, nil}
+	needsSplit := answer{http.StatusUnprocessableEntity, nil}
 	invalid := answer{http.StatusBadRequest, map[string]string{"error": "bad_request", "message": "account cannot hold the token"}}
 	invalidJSON, err := json.Marshal(invalid.body)
 	require.NoError(t, err)
@@ -134,7 +134,7 @@ func TestBalancesHandler(t *testing.T) {
 		answers    []answer // one generator each
 		wantStatus int
 		want       []signedBalances
-		wantReason string // in the 400 answer when every generator found the request invalid
+		wantReason string // in the answer's body
 	}{
 		{name: "every generator's read verifies", answers: []answer{ok(honest), ok(sign(keys[1], read(asked...)))}, wantStatus: http.StatusOK, want: []signedBalances{honest, sign(keys[1], read(asked...))}},
 		{name: "the largest read", accounts: largest, answers: []answer{ok(sign(keys[0], widest))}, wantStatus: http.StatusOK, want: []signedBalances{sign(keys[0], widest)}},
@@ -147,10 +147,10 @@ func TestBalancesHandler(t *testing.T) {
 		{name: "a read of another chain", answers: []answer{ok(sign(keys[0], otherChain))}, wantStatus: http.StatusBadGateway},
 		{name: "a read naming owners", answers: []answer{ok(sign(keys[0], withOwners))}, wantStatus: http.StatusBadGateway},
 		// Read whole, the answer would verify.
-		{name: "an answer over the cap", answers: []answer{{http.StatusOK, append(bytes.Repeat([]byte(" "), maxBalancesAnswerBytes), honestJSON...)}}, wantStatus: http.StatusBadGateway},
-		{name: "a node out of CPU time", answers: []answer{ok(honest), cpuTimeout}, wantStatus: http.StatusUnprocessableEntity},
-		{name: "a generator down and a node out of CPU time", answers: []answer{down, cpuTimeout}, wantStatus: http.StatusUnprocessableEntity},
-		{name: "a node out of CPU time and a generator down", answers: []answer{cpuTimeout, down}, wantStatus: http.StatusUnprocessableEntity},
+		{name: "an answer over the cap", answers: []answer{{http.StatusOK, append(bytes.Repeat([]byte(" "), maxBalancesAnswerBytes), honestJSON...)}}, wantStatus: http.StatusBadGateway, wantReason: "answer is over"},
+		{name: "a generator cannot make the read in one call", answers: []answer{ok(honest), needsSplit}, wantStatus: http.StatusUnprocessableEntity},
+		{name: "a generator down and another that cannot make the read in one call", answers: []answer{down, needsSplit}, wantStatus: http.StatusUnprocessableEntity},
+		{name: "a generator that cannot make the read in one call and another down", answers: []answer{needsSplit, down}, wantStatus: http.StatusUnprocessableEntity},
 		{name: "every generator finds the request invalid", answers: []answer{invalid, invalid}, wantStatus: http.StatusBadRequest, wantReason: "account cannot hold the token"},
 		{name: "every generator answers 400 with a page that is not JSON", answers: []answer{{http.StatusBadRequest, []byte("<html>400 Bad Request</html>")}}, wantStatus: http.StatusBadGateway},
 		{name: "every generator answers 400 without a message", answers: []answer{{http.StatusBadRequest, map[string]string{"detail": "bad request"}}}, wantStatus: http.StatusBadGateway},
@@ -192,7 +192,7 @@ func TestBalancesHandler(t *testing.T) {
 				accounts = tc.accounts
 			}
 			var requests atomic.Int32
-			served := chain.Config{Prefix: "Tron__Mainnet", Mode: chain.ModeTokens, CAIP2: chainID, Signers: signers, Required: 2}
+			served := chain.Config{Prefix: "Balances__Test", Mode: chain.ModeTokens, CAIP2: chainID, Signers: signers, Required: 2}
 			for _, a := range tc.answers {
 				generator := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					// Decoded with a struct spelling the generator's field names, so renaming a JSON

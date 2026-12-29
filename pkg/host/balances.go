@@ -25,8 +25,10 @@ const (
 	// each generator.
 	balancesEndpoint = "/api/v1/balances"
 
-	// maxBalanceAccounts is the most accounts a generator reads in one request. A larger read is
-	// refused here instead of by every generator.
+	// maxBalanceAccounts is the generator's cap on accounts in one balances request. A Solana node reads
+	// the accounts and the token's mint in one getMultipleAccounts call of at most 100 keys, and the
+	// generator applies the same cap on Tron. A larger read is refused here instead of by every
+	// generator.
 	maxBalanceAccounts = 99
 
 	// maxBalanceOwners is the most owners whose token accounts a Solana generator looks up in one
@@ -125,7 +127,7 @@ func (h *Host) serveBalances(w http.ResponseWriter, r *http.Request, client *htt
 	wg.Wait()
 
 	status := http.StatusOK
-	invalid := 0
+	invalid, tooLarge := 0, false
 	for i, err := range errs {
 		if err == nil {
 			continue
@@ -135,6 +137,7 @@ func (h *Host) serveBalances(w http.ResponseWriter, r *http.Request, client *htt
 		if errors.Is(err, errBalancesInvalid) {
 			invalid++
 		}
+		tooLarge = tooLarge || errors.Is(err, errBalancesTooLarge)
 		if errors.Is(err, errBalancesNeedsSplit) {
 			status = http.StatusUnprocessableEntity
 		} else if status == http.StatusOK {
@@ -150,7 +153,11 @@ func (h *Host) serveBalances(w http.ResponseWriter, r *http.Request, client *htt
 	case http.StatusUnprocessableEntity:
 		http.Error(w, "a generator cannot make the read in one call of its node, read fewer accounts or owners at a time", status)
 	case http.StatusBadGateway:
-		http.Error(w, "a generator did not answer with a read that verifies", status)
+		reason := "a generator did not answer with a read that verifies"
+		if tooLarge {
+			reason = fmt.Sprintf("a generator's answer is over %d bytes", maxBalancesAnswerBytes)
+		}
+		http.Error(w, reason, status)
 	default:
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(balancesAnswer{Reads: reads})
