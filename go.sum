@@ -1678,8 +1678,8 @@ github.com/shinzonetwork/badger/v4 v4.9.7-0.20261119170544-dafc7e78f1b5 h1:mUt6q
 github.com/shinzonetwork/badger/v4 v4.9.7-0.20261119170544-dafc7e78f1b5/go.mod h1:Xa9dAupjbwAacupWFCpa6YEn9E1PjBXkfZYr2I/8aWg=
 github.com/shinzonetwork/go-libp2p-pubsub-rpc v0.0.18-0.20261101190910-58ca2540d06f h1:Sk6UDpxA5cSQ4N/fAS2xqzfvQM6xFg1qvjRCA/LqCFI=
 github.com/shinzonetwork/go-libp2p-pubsub-rpc v0.0.18-0.20261101190910-58ca2540d06f/go.mod h1:jUoQv592uUX1u7QBjAY4C+l24X9ArhPfifOqXpDHz4U=
-github.com/shinzonetwork/shinzo-evidence-codec v0.0.0-20261228224419-ec33f291056e h1:H8MC/n4sUHSiiPGRR3j0BzOYo1FXgDEbJy4affFjHjc=
-github.com/shinzonetwork/shinzo-evidence-codec v0.0.0-20261228224419-ec33f291056e/go.mod h1:ZaLWBoMM13+ani3NXWZj7HKw2gg+sGYYnJiOWgMus1M=
+github.com/shinzonetwork/shinzo-evidence-codec v0.0.0-20261230221522-a778acb98e39 h1:mWE4fSuQhZBwEHJDJpmQCUArH1mdjZI63mS6i3M8cwE=
+github.com/shinzonetwork/shinzo-evidence-codec v0.0.0-20261230221522-a778acb98e39/go.mod h1:ZaLWBoMM13+ani3NXWZj7HKw2gg+sGYYnJiOWgMus1M=
 github.com/shinzonetwork/shinzo-querysig v0.2.0 h1:K79Io7tRGuOKrFvYmZFEagLGbw6fI0I9K0ETzLJpV+4=
 github.com/shinzonetwork/shinzo-querysig v0.2.0/go.mod h1:DOx/GxPqEtwTzZY+Gv5/5FntW92rEuAQR2qq85Dcc9w=
 github.com/shinzonetwork/viewbundle-go v0.1.1 h1:GTSh7bYHqEzZSSJHAySdaciLDq+TyvBwY6jmyX9udYk=

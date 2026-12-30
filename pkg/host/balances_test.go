@@ -68,7 +68,7 @@ func TestBalancesHandler(t *testing.T) {
 	otherChain := read(asked...)
 	otherChain.Chain = "tron:2494104990"
 	withOwners := read(asked...)
-	withOwners.Owners = []string{"0fa695d6b065707cb4e0ef73b751c93347682bf2"}
+	withOwners.Owners, withOwners.LookupNumber = []string{"0fa695d6b065707cb4e0ef73b751c93347682bf2"}, withOwners.Number
 	forged := sign(keys[0], read(asked...))
 	forged.Signature = sign(keys[0], otherToken).Signature
 	honestJSON, err := json.Marshal(honest)
@@ -101,11 +101,11 @@ func TestBalancesHandler(t *testing.T) {
 	// ownerRead is a read of one account and of solanaOwner, who holds the other.
 	const solanaOwner = "A3znyaRYUvi7GbQv1pp9CqqiVo7anddU9rPKFH55V28R"
 	ownerRead := solanaRead
-	ownerRead.Owners = []string{solanaOwner}
+	ownerRead.Owners, ownerRead.LookupNumber = []string{solanaOwner}, solanaRead.Number
 	ownerRead.Accounts = slices.Clone(solanaRead.Accounts)
 	ownerRead.Accounts[0].Owner = solanaOwner
 	withoutOwners := ownerRead
-	withoutOwners.Owners = nil
+	withoutOwners.Owners, withoutOwners.LookupNumber = nil, 0
 	strayAccount := ownerRead
 	strayAccount.Accounts = slices.Clone(ownerRead.Accounts)
 	strayAccount.Accounts[0].Owner = "Q6XprfkF8RQQKoQVG33xT88H7wi8Uk1B1CC7YAs69Gi"
