@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"regexp"
 	"slices"
@@ -166,7 +165,8 @@ func (h *Host) checkBalancesRequest(req balancesRequest) (chain.Config, []string
 // askGeneratorBalances asks the generator whose HTTP API is at base for a read. A refusal of the
 // request as invalid returns errBalancesInvalid with the generator's reason, a refusal for the node's
 // CPU time limit returns errBalancesCPUTimeout, and an answer over maxBalancesAnswerBytes returns
-// errBalancesTooLarge.
+// errBalancesTooLarge. A 400 without a readable reason returns errBalancesRefused, since a proxy in
+// front of the generator can answer 400 too.
 func askGeneratorBalances(ctx context.Context, client *http.Client, base string, req generatorBalancesRequest) (signedBalances, error) {
 	resp, err := postGenerator(ctx, client, base, balancesEndpoint, req)
 	if err != nil {
@@ -179,8 +179,11 @@ func askGeneratorBalances(ctx context.Context, client *http.Client, base string,
 		var refusal struct {
 			Message string `json:"message"`
 		}
-		if err := json.NewDecoder(io.LimitReader(resp.Body, maxBalancesAnswerBytes)).Decode(&refusal); err != nil {
-			return signedBalances{}, fmt.Errorf("%w: read the reason: %w", errBalancesInvalid, err)
+		if err := readCapped(resp.Body, maxBalancesAnswerBytes, errBalancesTooLarge, &refusal); err != nil {
+			return signedBalances{}, fmt.Errorf("%w: %s: read the reason: %w", errBalancesRefused, resp.Status, err)
+		}
+		if refusal.Message == "" {
+			return signedBalances{}, fmt.Errorf("%w: %s without a reason", errBalancesRefused, resp.Status)
 		}
 		return signedBalances{}, fmt.Errorf("%w: %s", errBalancesInvalid, refusal.Message)
 	case http.StatusUnprocessableEntity:

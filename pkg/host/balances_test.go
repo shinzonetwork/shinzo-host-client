@@ -92,6 +92,8 @@ func TestBalancesHandler(t *testing.T) {
 	down := answer{http.StatusServiceUnavailable, nil}
 	cpuTimeout := answer{http.StatusUnprocessableEntity, nil}
 	invalid := answer{http.StatusBadRequest, map[string]string{"error": "bad_request", "message": "account cannot hold the token"}}
+	invalidJSON, err := json.Marshal(invalid.body)
+	require.NoError(t, err)
 	cases := []struct {
 		name       string
 		chain      string   // the chain's and the request's, caip2 when empty
@@ -118,6 +120,11 @@ func TestBalancesHandler(t *testing.T) {
 		{name: "a generator down and a node out of CPU time", answers: []answer{down, cpuTimeout}, wantStatus: http.StatusUnprocessableEntity},
 		{name: "a node out of CPU time and a generator down", answers: []answer{cpuTimeout, down}, wantStatus: http.StatusUnprocessableEntity},
 		{name: "every generator finds the request invalid", answers: []answer{invalid, invalid}, wantStatus: http.StatusBadRequest, wantReason: "account cannot hold the token"},
+		{name: "every generator answers 400 with a page that is not JSON", answers: []answer{{http.StatusBadRequest, []byte("<html>400 Bad Request</html>")}}, wantStatus: http.StatusBadGateway},
+		{name: "every generator answers 400 without a message", answers: []answer{{http.StatusBadRequest, map[string]string{"detail": "bad request"}}}, wantStatus: http.StatusBadGateway},
+		// Read whole, the answer would give a reason.
+		{name: "every generator answers 400 with a body over the cap", answers: []answer{{http.StatusBadRequest, append(bytes.Repeat([]byte(" "), maxBalancesAnswerBytes), invalidJSON...)}}, wantStatus: http.StatusBadGateway},
+		{name: "a generator finds the request invalid and another answers 400 without a message", answers: []answer{invalid, {http.StatusBadRequest, map[string]string{}}}, wantStatus: http.StatusBadGateway},
 		{name: "a generator finds the request invalid and another reads it", answers: []answer{ok(honest), invalid}, wantStatus: http.StatusBadGateway},
 		{name: "an eip155 chain", chain: "eip155:1", answers: []answer{ok(honest)}, wantStatus: http.StatusBadRequest},
 		{name: "a tron chain this host does not serve", disabled: true, answers: []answer{ok(honest)}, wantStatus: http.StatusBadRequest},
