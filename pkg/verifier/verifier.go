@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -45,12 +46,12 @@ const (
 	// generator's documents endpoint lists in one request.
 	repairHeights = 1000
 
-	// scanHeights is the most attested heights the verifier checks in one try on Solana. It bounds a
-	// try's work while one listed signer is far ahead of the others. It must exceed the longest run of
-	// skipped slots, since attestations from a key the chain does not list at every slot of a longer
-	// run hold the chain: in the 450,000 mainnet slots from 484,563,823 to 485,013,822, as getBlocks on
-	// api.mainnet-beta.solana.com lists the finalized ones, the longest run was 4. A try over 32
-	// heights, each with a header and one valid attestation, took 17 to 19 ms on the package's test
+	// scanHeights is how many attested heights one try on Solana checks from the lowest one up, and how
+	// many more it checks from where the last try stopped. It bounds a try's work while one listed signer
+	// is far ahead of the others. It exceeds the usual run of skipped slots, so every try checks the next
+	// block: in the 450,000 mainnet slots from 484,563,823 to 485,013,822, as getBlocks on
+	// api.mainnet-beta.solana.com lists the finalized ones, the longest run was 4. A try over 64
+	// heights, each with a header and one valid attestation, took 31 to 34 ms on the package's test
 	// node, whose store is on local disk.
 	scanHeights = 32
 
@@ -160,6 +161,8 @@ type Verifier struct {
 	// reported holds the heights above the last verified block and the unlisted signers there already
 	// passed to the Unlisted hook, so a height checked many times reports each of its signers once.
 	reported map[unlistedAt]bool
+	// scan is where the next try on Solana goes on above the lowest heights.
+	scan scan
 	// write records an accepted block. It is v.record except in one test, which makes a single
 	// write fail; no store failure a test can cause fails once and then clears.
 	write func(ctx context.Context, b rule.Block, signers []string) error
@@ -169,6 +172,13 @@ type Verifier struct {
 type unlistedAt struct {
 	height uint64
 	signer string
+}
+
+// scan is how far the tries on Solana have checked above the lowest attested heights.
+type scan struct {
+	from uint64 // the next height to check, zero to go on from the lowest heights
+	// passedOver are the listed signers of the blocks at the heights passed over so far, once per height.
+	passedOver []string
 }
 
 // New returns a verifier for the tokens-mode chain c, whose collections are collections, that calls
@@ -346,19 +356,31 @@ func (v *Verifier) verify(ctx context.Context, height uint64, parent *rule.Block
 }
 
 // verifyAttested returns the block after parent on Solana, where a slot can be skipped. It checks the
-// attested heights from height up in order, at most scanHeights of them, and passes over each one
-// where no group of listed signers agrees, so an attestation at a skipped slot from a key the chain
-// does not list, or a listed signer's block the others did not sign, does not hold the chain.
-// Passing over a height cannot verify a block that skips a held one, since the rule accepts a block
-// only when its parent is parent. It stops at the first height where a group agrees, so a block that
-// listed signers agree on is never passed over. Once it accepts a block, each listed signer that
-// signed a block at a height passed over is reported as DroppedPassedOver. When it accepts no block,
-// it returns why not at the lowest height a listed signer signed, which is where the chain waits.
+// attested heights from height up in order and passes over each one where no group of listed signers
+// agrees, so an attestation at a skipped slot from a key the chain does not list, or a listed signer's
+// block the others did not sign, does not hold the chain. Passing over a height cannot verify a block
+// that skips a held one, since the rule accepts a block only when its parent is parent. It stops at
+// the first height where a group agrees.
+//
+// Every try checks the scanHeights lowest heights, where the next block normally is, so documents that
+// arrive late there count in the next try. It then checks up to scanHeights more from where the last
+// try stopped, so a block above any number of heights without agreement is reached. After the highest
+// attested height, or one where a group agrees, the next try starts over above the lowest heights.
+//
+// Once it accepts a block, each listed signer that signed a block at a height passed over is reported
+// as DroppedPassedOver. When it accepts no block, it returns why not at the lowest height a listed
+// signer signed among the scanHeights lowest, so the reason does not depend on where the try went on.
 func (v *Verifier) verifyAttested(ctx context.Context, height uint64, parent *rule.Block) (rule.Block, []string, error) {
 	var why error
 	var passedOver []string // the listed signers of the blocks at heights passed over, once per height
+	var rest scan           // where the next try goes on, zero unless this one stops below the highest height
+	above := 0              // where in passedOver the signers from above the lowest heights start
 	from := height
-	for range scanHeights {
+	for i := range 2 * scanHeights {
+		if i == scanHeights {
+			from, above = max(from, v.scan.from), len(passedOver)
+			passedOver = append(passedOver, v.scan.passedOver...)
+		}
 		next, found, err := v.nextAttested(ctx, from)
 		if err != nil {
 			return rule.Block{}, nil, err
@@ -372,6 +394,7 @@ func (v *Verifier) verifyAttested(ctx context.Context, height uint64, parent *ru
 		}
 		block, signers, err := v.accept(verdict, parent)
 		if err == nil {
+			v.scan = scan{}
 			if v.hooks.Dropped != nil {
 				for range passedOver {
 					v.hooks.Dropped(DroppedPassedOver)
@@ -381,7 +404,7 @@ func (v *Verifier) verifyAttested(ctx context.Context, height uint64, parent *ru
 		}
 		listed := verifiedSigners(verdict.Results)
 		passedOver = append(passedOver, listed...)
-		if why == nil && len(listed) > 0 {
+		if why == nil && len(listed) > 0 && i < scanHeights {
 			why = err
 			if next != height {
 				why = fmt.Errorf("block %d: %w", next, err)
@@ -391,9 +414,13 @@ func (v *Verifier) verifyAttested(ctx context.Context, height uint64, parent *ru
 			break
 		}
 		from = next + 1
+		if i == 2*scanHeights-1 {
+			rest = scan{from: from, passedOver: passedOver[above:]}
+		}
 	}
+	v.scan = rest
 	if why == nil {
-		why = fmt.Errorf("%w: no attestation from a listed signer at the attested heights checked from %d", errAwaitingDocuments, height)
+		why = fmt.Errorf("%w: no attestation from a listed signer at the lowest attested heights from %d", errAwaitingDocuments, height)
 	}
 	return rule.Block{}, nil, why
 }
@@ -666,11 +693,12 @@ func (v *Verifier) heldAbove(ctx context.Context, height uint64) bool {
 }
 
 // nextAttested returns the lowest height from height up that holds a BlockAttestation document, and
-// false when none does.
+// false when none does. It leaves out heights from math.MaxInt32 up: a query's filter takes no larger
+// number, so an attestation there, which any key can write, would fail each try that reached it.
 func (v *Verifier) nextAttested(ctx context.Context, height uint64) (uint64, bool, error) {
 	a := v.collections.BlockAttestation
-	rows, err := v.query(ctx, fmt.Sprintf(`query { attested: %s(filter: {%s: {_geq: %d}}, order: {%s: ASC}, limit: 1) { height: %s } }`,
-		a.Name, a.HeightField, height, a.HeightField, a.HeightField))
+	rows, err := v.query(ctx, fmt.Sprintf(`query { attested: %s(filter: {%s: {_geq: %d, _lt: %d}}, order: {%s: ASC}, limit: 1) { height: %s } }`,
+		a.Name, a.HeightField, height, math.MaxInt32, a.HeightField, a.HeightField))
 	if err != nil {
 		return 0, false, err
 	}

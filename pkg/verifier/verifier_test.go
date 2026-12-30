@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -1095,6 +1096,8 @@ func TestVerifySolana(t *testing.T) {
 	}{
 		{name: "no attestation above the last verified block", height: 101, parent: verifiedB100, held: []block{b100}},
 		{name: "no attestation at start.block, one above it", height: 100, held: []block{b103}},
+		{name: "an attestation at the largest height a query can name", height: 101, parent: verifiedB100, held: []block{newSolanaBlock(t, math.MaxInt32, 100)}},
+		{name: "an attestation above the heights a query can name", height: 101, parent: verifiedB100, held: []block{newSolanaBlock(t, math.MaxInt32+1, 100)}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1216,11 +1219,11 @@ func TestVerifySolanaReportsTheSlotItWaitsAt(t *testing.T) {
 	}
 }
 
-// On Solana one try checks at most scanHeights attested slots, so a block above that many slots
+// On Solana one try checks at most 2*scanHeights attested slots, so a block above that many slots
 // without agreement is not reached in that try.
-func TestVerifySolanaChecksAtMostScanHeights(t *testing.T) {
+func TestVerifySolanaBoundsATry(t *testing.T) {
 	b100 := newSolanaBlock(t, 100, 99)
-	for _, passed := range []uint64{scanHeights - 1, scanHeights} {
+	for _, passed := range []uint64{2*scanHeights - 1, 2 * scanHeights} {
 		t.Run(fmt.Sprint(passed), func(t *testing.T) {
 			n := newVerifierNode(t)
 			for slot := uint64(101); slot <= 100+passed; slot++ {
@@ -1232,7 +1235,7 @@ func TestVerifySolanaChecksAtMostScanHeights(t *testing.T) {
 			require.NoError(t, err)
 
 			got, _, err := v.verify(t.Context(), 101, &rule.Block{Number: 100, Hash: b100.statement.Hash})
-			if passed < scanHeights {
+			if passed < 2*scanHeights {
 				require.NoError(t, err)
 				require.Equal(t, next.statement.Hash, got.Hash)
 				return
@@ -1240,6 +1243,103 @@ func TestVerifySolanaChecksAtMostScanHeights(t *testing.T) {
 			require.ErrorIs(t, err, errAwaitingDocuments)
 		})
 	}
+}
+
+// On Solana a block above more slots without agreement than one try checks is verified by a later
+// try, and each slot passed over on the way is reported once.
+func TestRunPassesMoreSlotsThanOneTryChecks(t *testing.T) {
+	n := newVerifierNode(t)
+	b100 := newSolanaBlock(t, 100, 99)
+	addAttestedBlock(t, n, b100)
+	for slot := uint64(101); slot <= 100+2*scanHeights; slot++ {
+		attest(t, n, 0, newSolanaBlock(t, slot, 100).statement)
+	}
+	next := newSolanaBlock(t, 101+2*scanHeights, 100)
+	addAttestedBlock(t, n, next)
+
+	// The hook runs on the verifier's goroutine; stop waits for it before the test reads dropped.
+	var dropped []string
+	v, err := New(n, solanaConfig(chain.Start{Block: 100, Hash: b100.statement.Hash}), tokens, Hooks{
+		Dropped: func(reason string) { dropped = append(dropped, reason) },
+	})
+	require.NoError(t, err)
+	stop := run(v)
+	defer stop()
+	require.Eventually(t, func() bool { return len(verified(t, n)) == 2 }, 5*retryInterval, 50*time.Millisecond)
+	stop()
+
+	require.Equal(t, next.statement.Hash, verified(t, n)[1].Hash)
+	require.Equal(t, slices.Repeat([]string{DroppedPassedOver}, 2*scanHeights), dropped)
+}
+
+// On Solana a slot passed over before its last document arrived is checked again: by the next try when
+// it is among the lowest slots or an agreed block above it names it as its parent, and otherwise after
+// the tries reach the highest attested slot.
+func TestVerifySolanaReturnsToPassedSlots(t *testing.T) {
+	b100 := newSolanaBlock(t, 100, 99)
+	cases := []struct {
+		name  string
+		slot  uint64 // the block's slot
+		child bool   // an agreed block one slot above names it as its parent
+		tries int    // the most tries it takes once the document is held
+	}{
+		{name: "among the lowest slots", slot: 101, tries: 1},
+		{name: "above the lowest slots", slot: 101 + scanHeights, tries: 4},
+		{name: "above the lowest slots, below its agreed child", slot: 101 + scanHeights, child: true, tries: 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			n := newVerifierNode(t)
+			late := newSolanaBlock(t, tc.slot, 100)
+			addHeader(t, n, late)
+			attest(t, n, 0, late.statement)
+			if tc.child {
+				addAttestedBlock(t, n, newSolanaBlock(t, tc.slot+1, tc.slot))
+			}
+			for slot := uint64(101); slot <= 100+3*scanHeights; slot++ {
+				if slot != tc.slot {
+					attest(t, n, 2, newSolanaBlock(t, slot, 100).statement)
+				}
+			}
+			v, err := New(n, solanaConfig(chain.Start{Block: 100, Hash: b100.statement.Hash}), tokens, Hooks{})
+			require.NoError(t, err)
+			parent := &rule.Block{Number: 100, Hash: b100.statement.Hash}
+			_, _, err = v.verify(t.Context(), 101, parent)
+			require.ErrorIs(t, err, errAwaitingDocuments)
+
+			attest(t, n, 1, late.statement)
+			var got rule.Block
+			for range tc.tries {
+				if got, _, err = v.verify(t.Context(), 101, parent); err == nil {
+					break
+				}
+			}
+			require.NoError(t, err)
+			require.Equal(t, late.statement.Hash, got.Hash)
+		})
+	}
+}
+
+// On Solana the reason for waiting stays the same while tries go on to higher slots, so the log does
+// not repeat it in turns with another.
+func TestVerifySolanaKeepsItsReason(t *testing.T) {
+	n := newVerifierNode(t)
+	b100 := newSolanaBlock(t, 100, 99)
+	for slot := uint64(101); slot <= 100+3*scanHeights; slot++ {
+		key := 2
+		if slot == 101+scanHeights {
+			key = 0
+		}
+		attest(t, n, key, newSolanaBlock(t, slot, 100).statement)
+	}
+	v, err := New(n, solanaConfig(chain.Start{Block: 100, Hash: b100.statement.Hash}), tokens, Hooks{})
+	require.NoError(t, err)
+
+	parent := &rule.Block{Number: 100, Hash: b100.statement.Hash}
+	_, _, first := v.verify(t.Context(), 101, parent)
+	_, _, second := v.verify(t.Context(), 101, parent)
+	require.ErrorIs(t, first, errAwaitingDocuments)
+	require.EqualError(t, second, first.Error())
 }
 
 // An unlisted attestation is reported once per slot: at a slot passed over, checked by every try, and at a slot above
