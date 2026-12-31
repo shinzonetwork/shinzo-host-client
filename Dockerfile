@@ -6,7 +6,7 @@
 # libwasmtime is statically linked from the Go module cache. No external
 # Wasmer/Wasmtime binaries, headers, or shared libraries are needed.
 
-ARG GO_VERSION=1.27.3
+ARG GO_VERSION=1.27.5
 
 # ============================================================
 # Playground assets (cached until the download script changes)

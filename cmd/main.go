@@ -81,8 +81,9 @@ func serveDebug(addr string) error {
 	return nil
 }
 
-// serveState serves handler, the host's state route, on a listener of its own at addr, which keeps
-// the route off the health server's public pages. It binds before returning, so an address that
+// serveState serves handler, the host's tokens-mode read routes (POST /api/v1/state and
+// /api/v1/balances), on a listener of its own at addr, which keeps them off the health server's
+// public pages. It binds before returning, so an address that
 // cannot be served is returned as an error.
 func serveState(addr string, handler http.Handler) (*http.Server, error) {
 	listener, err := net.Listen("tcp", addr)
